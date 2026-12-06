@@ -122,7 +122,7 @@ function reset() {
   if (drop != null && (drop < 1 || drop > dur - 0.5)) drop = null;
   S = { t: 0, at: 0, dur, drop, T: drop != null ? drop : dur * 0.8, rng: mulberry(cfg.seed | 0), parts: [], texts: [], shake: 0, flash: 0, punch: 0,
         dropped: false, onsetI: 0, style: STYLES[cfg.style] || STYLES.rings, stars: null, note: 0, sw: 0, vol: 1, zaps: [], title: null };
-  S.vol = musicVol(S);
+  S.vol = musicVol(S); S.cut = musicCut(S);
   while (S.onsetI < onsets.length && onsets[S.onsetI] < startOff) S.onsetI++;
   if (cfg.bgMode === "stars") { const r = mulberry(99); S.stars = Array.from({ length: 240 }, () => [r() * W, r() * H, r() * 2 + 0.5, r()]); }
   SFXQ.length = 0;
@@ -131,13 +131,18 @@ function reset() {
 function sfx(s, v = 1, note = null) { swell(s, 0.22 * v); if (cfg.sfxOn && SFXQ.length < 64) SFXQ.push({ at: s.at, v, note }); }
 // music volume: dips low while waiting, swells on every hit/break, goes full on the drop (app.js applies S.vol to the song)
 function swell(s, a = 1) { s.sw = Math.min(1.3, s.sw + a); }
+// how "open" the music is: 0 = trapped (quiet + underwater), 1 = free (full volume, clear). Opens for a moment on every
+// break/hit, then sinks back; on the drop it opens for good.
+function musicOpen(s) { return s.dropped || s.t >= s.T ? 1 : clamp(s.sw, 0, 1); }
 function musicVol(s) {
-  const mode = cfg.musicFx || "off", lo = cfg.musicLo == null ? 0.35 : cfg.musicLo;
+  const mode = cfg.musicFx || "off", lo = cfg.musicLo == null ? 0.5 : cfg.musicLo;
   if (mode === "off" || !song) return 1;
-  const done = s.dropped || s.t >= s.T;
-  if (done) return 1;
-  if (mode === "build") { const u = clamp(s.t / s.T, 0, 1), pre = s.T - s.t; return pre < 0.6 ? lo * 0.6 : lerp(lo, 0.9, u * u); }
-  return lo + (1 - lo) * Math.min(1, s.sw);
+  if (mode === "build") { if (s.dropped || s.t >= s.T) return 1; const u = clamp(s.t / s.T, 0, 1), pre = s.T - s.t; return pre < 0.6 ? lo * 0.6 : lerp(lo, 0.9, u * u); }
+  return lo + (1 - lo) * musicOpen(s);
+}
+function musicCut(s) {   // low-pass cutoff in Hz (22 kHz = untouched)
+  if (cfg.musicFx !== "under" || !song) return 22000;
+  return 550 * Math.pow(22000 / 550, musicOpen(s));
 }
 // big winner / event title in the middle of the frame (pops in, glows)
 function title(s, txt, col = "#fff", y = CY - 520, size = 110, life = 99) { if (txt) s.title = { txt, col, y, size, t0: s.t, life }; }
@@ -179,9 +184,9 @@ function step(dt) {
   for (const t of s.texts) { t.life -= dt; t.y -= 40 * dt; }
   if (s.texts.length) s.texts = s.texts.filter(t => t.life > 0);
   s.shake *= Math.exp(-dt * 5); s.flash *= Math.exp(-dt * 4); s.punch *= Math.exp(-dt * 6);
-  s.sw *= Math.exp(-dt * 2.2);
+  s.sw *= Math.exp(-dt * 3.2);
   for (const z of s.zaps) z.life -= dt; if (s.zaps.length) s.zaps = s.zaps.filter(z => z.life > 0);
-  s.vol = musicVol(s);
+  s.vol = musicVol(s); s.cut = musicCut(s);
 }
 // advance the sim to audio time `target` with a fixed 1/240 s step (slow-mo stretches sim time, not audio time)
 function advance(target) {

@@ -36,140 +36,178 @@ function winFireworks(s, every = 0.35) {   // repeating bursts after a win
 }
 
 // ============================================================ shared ring stack (Ring Escape + Escape Race)
-// Rings sit edge to edge from the hole outwards and fill the screen. Each ring has a gap; the gaps line up into a
-// jagged spiral channel. A ring only breaks when a ball touches it inside its gap. When rings break, the whole
-// stack slides inwards so the hole always stays the same size.
+// Built from the vault videos: rings sit edge to edge outside the hole, each with a wide gap. A ring breaks ONLY when
+// the ball goes through its gap, and every ring counts exactly 1. If the next rings' gaps line up, the ball keeps going
+// = a combo. Rings slide inwards as they break, so the hole stays the same size. Before the drop the ball bounces
+// around naturally (lots of misses, small combos). On the drop every gap lines up and the ball rips through
+// everything that's left in one huge combo, then escapes.
 const RING = {
-  init(s, N, rin, sp) { s.rs = { N, broken: 0, vis: 0, rin, sp, phase: s.rng() * TAU }; },
+  init(s, N, rin, sp) {
+    s.rs = { N, broken: 0, vis: 0, rin, sp, phase: s.rng() * TAU, fin: 0, align: 0, alignT0: 0, streak: 0, best: 0, streakT: -9,
+             cap: null, acc: 0, rate: 0, chA: 0, reserve: Math.max(1, Math.round(N * 0.35)) };
+  },
   rad(s, i) { const q = s.rs; return q.rin + (i - q.vis) * q.sp; },
   sgn(i) { return cfg.spinDir === "ccw" ? -1 : cfg.spinDir === "alt" && i % 2 ? -1 : 1; },
-  off(i) { return i * cfg.twist * Math.PI / 180 + (hash(i) - 0.5) * 2 * (cfg.jag || 0) * Math.PI / 180; },
-  gapC(s, i) { return this.sgn(i) * s.rs.phase + this.off(i); },
-  rot(s) { return s.t * 0.12 * cfg.spin; },
+  base(i) { return i * cfg.twist * Math.PI / 180 + (hash(Math.floor(i / 6)) - 0.5) * 2 * cfg.jag * Math.PI / 180; },   // staircase of small offsets
+  off(s, i) { const b = this.base(i); return s.rs.align ? signedDiff(b, 0) * (1 - s.rs.align) : b; },
+  gapC(s, i) { return this.sgn(i) * s.rs.phase + this.off(s, i); },
+  rot(s) { return s.t * 0.1 * cfg.spin; },
   wall(s, a) { return shapeR(cfg.shape, a, this.rad(s, s.rs.broken), this.rot(s)); },
-  left(s, t) { const u = Math.min(1, t / s.T); return Math.round(s.rs.N * (1 - Math.pow(u, cfg.curve))); },
-  need(s) { return (s.rs.N - s.rs.broken) - this.left(s, s.t); },
-  // turn the rings a little faster/slower so the gap meets the ball when we're behind schedule, and avoids it when ahead
-  steer(s, dt, balls) {
-    const q = s.rs, w = cfg.spin * 0.5; q.phase += w * dt;
-    q.vis += (q.broken - q.vis) * (1 - Math.exp(-dt * 9));
-    if (!balls.length || q.broken >= q.N) return;
-    const R = this.rad(s, q.broken); let best = null;
-    for (const b of balls) { const h = nextHit(b, R); if (!best || h.t < best.t) best = h; }
-    const need = this.need(s), want = need > 0 ? best.a : best.a + Math.PI, i0 = q.broken;
-    const P = this.sgn(i0) * (want - this.off(i0)) - w * best.t, m = (need > 0 ? 2.4 : 1.2) * dt;
-    q.phase += clamp(signedDiff(P, q.phase), -m, m);
+  lw(s) { return Math.max(1, s.rs.sp * cfg.ringW); },
+  inGap(s, i, a, b) { const R = Math.max(this.rad(s, i), 1); return angDiff(a, this.gapC(s, i)) < cfg.gap * Math.PI / 360 - Math.asin(Math.min(1, b.r / R)) * 0.9; },
+  remaining(s) { return s.rs.N - s.rs.broken; },
+  pop(s, k, a, b) {   // k rings break at angle a (each one counts 1)
+    const q = s.rs, gap = cfg.gap * Math.PI / 180;
+    const n = Math.min(14, 3 + k) * cfg.parts;
+    for (let j = 0; j < n; j++) { const i = q.broken + Math.floor(s.rng() * k), r = this.rad(s, i), aa = a + (s.rng() < 0.5 ? -1 : 1) * (gap / 2) * (0.6 + s.rng() * 0.5), v = 120 + s.rng() * 380;
+      spawn(s, CX + Math.cos(aa) * r, CY + Math.sin(aa) * r, Math.cos(aa) * v, Math.sin(aa) * v, this.col(s, i), 0.35 + s.rng() * 0.4, 2 + s.rng() * 4, 60); }
+    q.broken += k; q.streak += k; q.best = Math.max(q.best, q.streak); q.streakT = s.t;
+    if (b) b.score = (b.score || 0) + k;
+    swell(s, 1); sfx(s, 0.9);
   },
-  // ball touched the innermost ring: break rings only if it's inside the gap. Returns rings broken.
-  touch(s, b, a) {
-    const q = s.rs, gap = cfg.gap * Math.PI / 180, R = this.rad(s, q.broken);
-    if (angDiff(a, this.gapC(s, q.broken)) > gap / 2 - Math.asin(Math.min(1, b.r / Math.max(R, 1))) * 0.5) return 0;
-    const remaining = q.N - q.broken; let k = Math.max(1, this.need(s));
-    if (s.t < s.T) k = Math.min(k, remaining - 1);
-    k = Math.min(k, remaining); if (k <= 0) return 0;
-    const from = q.broken; q.broken += k;
-    const n = Math.min(70, 10 + k) * cfg.parts;
-    for (let j = 0; j < n; j++) { const i = from + Math.floor(s.rng() * k), r = this.rad(s, i), aa = this.gapC(s, i) + (s.rng() < 0.5 ? -1 : 1) * (gap / 2 + s.rng() * 0.5), v = 200 + s.rng() * 700;
-      spawn(s, CX + Math.cos(aa) * r, CY + Math.sin(aa) * r, Math.cos(aa) * v, Math.sin(aa) * v, this.col(s, i), 0.5 + s.rng() * 0.6, 3 + s.rng() * 5, 150); }
-    zap(s, b.x, b.y, CX + Math.cos(a) * (R + 160), CY + Math.sin(a) * (R + 160), this.col(s, from));
-    swell(s, 1); sfx(s, 1);
-    return k;
+  // start the big combo on the drop: gaps line up and turn to face the ball
+  finale(s) { const q = s.rs; if (q.fin || !this.remaining(s)) return; q.fin = 1; q.alignT0 = s.t; },
+  step(s, dt, balls, onEmpty) {
+    const q = s.rs, w = cfg.spin * 0.35;
+    q.vis += (q.broken - q.vis) * (1 - Math.exp(-dt * 6));
+    if (q.fin === 2) q.vis = Math.max(q.vis, q.broken - 2.5);   // during the drop combo the rings pour straight in
+    if (q.fin === 0 && s.drop == null && s.t >= s.T) this.finale(s);
+    if (q.fin >= 1) q.align = Math.min(1, (s.t - q.alignT0) / 0.45);
+    if (q.fin !== 2) q.phase += w * dt;
+    // steering: on the finale the channel turns to meet the ball; before it, only when we must keep rings for the drop
+    const avoid = q.fin === 0 && this.remaining(s) <= q.reserve;
+    if ((q.fin === 1 || avoid) && balls.length) {
+      const R = this.rad(s, q.broken); let best = null;
+      for (const b of balls) { const h = nextHit(b, R); if (!best || h.t < best.t) best = h; }
+      const want = q.fin === 1 ? best.a : best.a + Math.PI, i0 = q.broken;
+      const P = this.sgn(i0) * (want - this.off(s, i0)) - w * best.t, m = (q.fin === 1 ? 6 : 1.4) * dt;
+      q.phase += clamp(signedDiff(P, q.phase), -m, m);
+    }
+    if (q.fin === 2) {   // captured: rings pour into the channel and pop one by one
+      const b = q.cap, wob = Math.sin(s.t * 40) * 3; b.x = CX + Math.cos(q.chA) * (q.rin - b.r - 6 + wob); b.y = CY + Math.sin(q.chA) * (q.rin - b.r - 6 + wob); b.vx = b.vy = 0;
+      q.acc += q.rate * dt; const k = Math.min(this.remaining(s), Math.floor(q.acc)); q.acc -= k;
+      if (k > 0) this.pop(s, k, q.chA, b);
+      if (s.rng() < 0.35) zap(s, b.x, b.y, CX + Math.cos(q.chA) * (q.rin + 140), CY + Math.sin(q.chA) * (q.rin + 140), this.col(s, q.broken));
+      if (!this.remaining(s)) { q.fin = 3; onEmpty(b, q.chA); }
+      return;
+    }
+    for (const b of balls) {
+      const a = Math.atan2(b.y - CY, b.x - CX), d = Math.hypot(b.x - CX, b.y - CY), R = this.wall(s, a) - this.lw(s) / 2;
+      if (d <= R - b.r) continue;
+      if (this.inGap(s, q.broken, a, b) && !avoid) {
+        if (q.fin === 1) {   // the ball found the lined-up channel: big combo through everything left
+          q.fin = 2; q.cap = b; q.chA = this.gapC(s, q.broken); q.acc = 0;
+          q.rate = Math.max(this.remaining(s) / 3.2, 60); this.pop(s, 1, a, b);
+          if (!this.remaining(s)) { q.fin = 3; onEmpty(b, q.chA); }
+          return;
+        }
+        if (this.remaining(s) > 0) this.pop(s, 1, a, b);   // one ring, the ball keeps going: combo if the next gap is there too
+      } else {
+        bounceInCircle(b, R); jitter(s, b, 0.25); keepSpeed(b, s.v);
+        if (q.streak >= 3) floatText(s, `COMBO x${q.streak}`, CX, CY + q.rin * 0.55, "#fff", 40, 0.8);
+        q.streak = 0;
+        zap(s, b.x, b.y, b.x + Math.cos(a + 0.5) * 70, b.y + Math.sin(a + 0.5) * 70, "#fff", 0.08);
+        burst(s, b.x, b.y, 5, 220, () => this.col(s, q.broken), 0.3, 3); sfx(s, 0.4);
+      }
+    }
   },
   col(s, i) {
     const q = s.rs, m = cfg.ringColors || "single";
-    const u = m === "fixed" ? i / q.N * cfg.cycles : m === "gradient" ? (i - q.vis) / 90 * cfg.cycles * 0.5 + s.t * cfg.drift * 0.2 : s.t * (cfg.drift + 0.02) * 0.25 + (i - q.vis) * 0.0012 * cfg.cycles;
+    const u = m === "fixed" ? i / q.N * cfg.cycles : m === "gradient" ? (i - q.vis) / 60 * cfg.cycles * 0.5 + s.t * cfg.drift * 0.2 : s.t * (cfg.drift + 0.02) * 0.2 + (i - q.vis) * 0.002 * cfg.cycles;
     return pal(u);
   },
-  shatter(s) {   // everything left breaks (escape / finish)
-    const q = s.rs; for (let j = 0; j < 320 * cfg.parts; j++) { const i = q.broken + Math.floor(s.rng() * Math.min(90, q.N - q.broken + 1)), a = s.rng() * TAU, r = this.rad(s, i), v = 300 + s.rng() * 1100;
-      spawn(s, CX + Math.cos(a) * r, CY + Math.sin(a) * r, Math.cos(a) * v, Math.sin(a) * v, this.col(s, i), 0.7 + s.rng() * 0.9, 4 + s.rng() * 6, 120); }
+  shatter(s) {   // whatever is left breaks at once (song ended without a drop combo)
+    const q = s.rs; for (let j = 0; j < 200 * cfg.parts; j++) { const i = q.broken + Math.floor(s.rng() * Math.min(60, q.N - q.broken + 1)), a = s.rng() * TAU, r = this.rad(s, i), v = 300 + s.rng() * 900;
+      spawn(s, CX + Math.cos(a) * r, CY + Math.sin(a) * r, Math.cos(a) * v, Math.sin(a) * v, this.col(s, i), 0.7 + s.rng() * 0.7, 3 + s.rng() * 5, 120); }
     q.broken = q.N; swell(s, 1);
+  },
+  drawBack(c, s) {   // tinted gradient background like the vault videos
+    if (cfg.bgMode !== "black") return;
+    const t = palRgb(s.t * (cfg.drift + 0.02) * 0.2), gr = c.createLinearGradient(0, 0, 0, H);
+    gr.addColorStop(0, `rgb(${t[0] * 0.22 | 0},${t[1] * 0.22 | 0},${t[2] * 0.22 | 0})`); gr.addColorStop(1, `rgb(${t[0] * 0.07 | 0},${t[1] * 0.07 | 0},${t[2] * 0.07 | 0})`);
+    c.fillStyle = gr; c.fillRect(-60, -60, W + 120, H + 120);
   },
   draw(c, s) {
     const q = s.rs; if (q.broken >= q.N) return;
-    const gap = cfg.gap * Math.PI / 180, rot = this.rot(s), R0 = this.rad(s, q.broken), bt = cfg.pulse ? beat() * cfg.pulseAmt : 0;
-    const base = palRgb(s.t * (cfg.drift + 0.02) * 0.25);   // hole tint
-    const gr = c.createRadialGradient(CX, CY, 0, CX, CY, R0); gr.addColorStop(0, `rgba(${base[0]},${base[1]},${base[2]},0.05)`); gr.addColorStop(1, `rgba(${base[0]},${base[1]},${base[2]},0.16)`);
-    c.fillStyle = gr; shapePath(c, cfg.shape === "circle" ? "circle" : "circle", R0); c.fill();
-    const lw = Math.max(1, q.sp * cfg.ringW) * (1 + bt * 0.5), maxR = 1140;
-    c.lineWidth = lw;
+    const gap = cfg.gap * Math.PI / 180, rot = this.rot(s), bt = cfg.pulse ? beat() * cfg.pulseAmt : 0;
+    const lw = this.lw(s) * (1 + bt * 0.35), maxR = cfg.field >= 1150 ? 1150 : cfg.field;
+    c.lineWidth = lw; c.lineCap = "butt";
     for (let i = q.broken; i < q.N; i++) {
-      const r = this.rad(s, i); if (r > maxR) break; if (r < 4) continue;
-      c.globalAlpha = 1 - 0.5 * clamp((r - q.rin) / 950, 0, 1); c.strokeStyle = this.col(s, i);
+      const r = this.rad(s, i); if (r > maxR + q.sp) break; if (r < 4) continue;
+      const edge = clamp((maxR - r) / 50, 0, 1); if (edge <= 0) continue;
+      c.globalAlpha = edge * (1 - 0.35 * clamp((r - q.rin) / 700, 0, 1)); c.strokeStyle = this.col(s, i);
       const a0 = this.gapC(s, i);
       if (gap > 0) strokeShape(c, cfg.shape, r, rot, a0 + gap / 2, a0 + TAU - gap / 2); else strokeShape(c, cfg.shape, r, rot, 0, TAU);
     }
     c.globalAlpha = 1;
-    const a0 = this.gapC(s, q.broken), col = this.col(s, q.broken);   // innermost ring glows
-    neon(c, col, lw * 1.3, () => { if (cfg.shape === "circle") { c.beginPath(); c.arc(CX, CY, R0, a0 + gap / 2, a0 + TAU - gap / 2); } else { c.beginPath(); const n = 72; for (let j = 0; j <= n; j++) { const a = a0 + gap / 2 + (TAU - gap) * j / n, rr = shapeR(cfg.shape, a, R0, rot); j ? c.lineTo(CX + Math.cos(a) * rr, CY + Math.sin(a) * rr) : c.moveTo(CX + Math.cos(a) * rr, CY + Math.sin(a) * rr); } } }, 0.8);
+    const sh = c.createLinearGradient(0, CY - maxR, 0, CY + maxR); sh.addColorStop(0, "rgba(0,0,0,0)"); sh.addColorStop(1, "rgba(0,0,0,.45)");   // light from the top
+    c.fillStyle = sh; c.beginPath(); c.arc(CX, CY, maxR + 4, 0, TAU); c.fill();
+  },
+  hud(c, s, y = CY) {
+    const q = s.rs, left = this.remaining(s);
+    c.save(); c.globalAlpha = 0.6; glowText(c, left.toLocaleString(), CX, y, Math.min(140, q.rin * 0.6) * (cfg.counterScale || 1), cfg.counterColor || "#ffffff", 900, false); c.restore();
+    if (q.streak >= 3 && s.t - q.streakT < 0.6) { c.save(); c.globalAlpha = 0.85; glowText(c, `COMBO x${q.streak}`, CX, y + Math.min(140, q.rin * 0.6) * 0.62, 30, "#fff", 800, false); c.restore(); }
   },
 };
 const RING_LOOK = [
   SEL("shape", "Ring shape", SHAPES, "circle"),
-  R("gap", "Gap size°", 10, 140, 1, 60),
-  R("spin", "Spin speed", 0, 6, 0.1, 1.6),
+  R("field", "Ring field size", 300, 1150, 10, 520, { hint: "How far the rings reach. Max fills the whole screen." }),
+  R("gap", "Gap size°", 20, 150, 1, 95),
+  R("spin", "Spin speed", 0, 6, 0.1, 1.2),
   SEL("spinDir", "Spin direction", [["cw", "Clockwise"], ["ccw", "Counter-clockwise"], ["alt", "Every other ring flips", "pro"]], "cw"),
-  R("twist", "Spiral twist (° per ring)", 0, 8, 0.1, 1.4),
-  R("jag", "Jagged gaps", 0, 15, 0.5, 4, { hint: "Randomly shifts each ring's gap so the channel looks hand-made." }),
-  R("innerR", "Hole size", 90, 320, 5, 190),
-  R("spacing", "Ring spacing", 5, 30, 0.5, 11),
-  R("ringW", "Ring thickness", 0.15, 0.95, 0.05, 0.5),
+  R("twist", "Spiral twist (° per ring)", 0, 10, 0.1, 2.5, { hint: "Lower = gaps line up more = more combos before the drop." }),
+  R("jag", "Jagged gaps", 0, 30, 0.5, 9),
+  R("innerR", "Hole size", 90, 320, 5, 165),
+  R("spacing", "Ring spacing", 5, 30, 0.5, 9),
+  R("ringW", "Ring thickness", 0.15, 0.95, 0.05, 0.55),
   SEL("ringColors", "Ring colors", [["single", "One color that slowly shifts"], ["gradient", "Theme gradient"], ["fixed", "Each ring keeps its color"]], "single"),
 ];
 
 // ============================================================ Ring escape
 STYLES.rings = {
-  name: "Ring Escape", desc: "Thousands of rings. The ball breaks out only through the gaps", tier: "free", neverStop: true,
-  hook: s => `Sound on and wait for the last ring`,
+  name: "Ring Escape", desc: "Thousands of rings. The ball only gets through the gaps, then rips out on the drop", tier: "free", neverStop: true,
+  hook: s => "Bet you can't watch until it escapes",
   settings: [
     SEL("rings", "Rings", [[100, "100"], [500, "500"], [1000, "1,000"], [3000, "3,000"], [5000, "5,000"], [10000, "10,000"], [25000, "25,000", "pro"]], 3000),
     ...RING_LOOK,
     R("speed", "Ball speed", 0.3, 2.5, 0.05, 1),
-    R("ballSize", "Ball size", 5, 40, 1, 12),
-    R("ballTrail", "Ball trail", 0, 60, 1, 22),
+    R("ballSize", "Ball size", 5, 40, 1, 11),
+    R("ballTrail", "Ball trail", 0, 60, 1, 16),
     COL("ballColor", "Ball color", "#ffffff"),
-    R("curve", "Break pacing", 0.6, 3, 0.05, 1.7, { hint: "Higher = slow start, then rings fly off near the drop." }),
     TXT("winText", "Escape text", "ESCAPED!"),
   ],
   init(s) {
     RING.init(s, cfg.rings, cfg.innerR, cfg.spacing); s.free = false; s.escaped = false;
-    const a = s.rng() * TAU; s.v = cfg.speed * 900;
+    const a = s.rng() * TAU; s.v = cfg.speed * 480;
     s.b = { x: CX, y: CY, vx: Math.cos(a) * s.v, vy: Math.sin(a) * s.v, r: Math.min(cfg.ballSize, cfg.innerR - 10) }; s.trail = [];
   },
-  escape(s) {
-    const b = s.b; RING.shatter(s); s.free = s.escaped = true; confetti(s, 180); sfx(s, 1.4);
-    title(s, cfg.winText, "#fff", CY - 560, 120, 2.6);
-    keepSpeed(b, s.v * 1.35);
+  escape(s, a) {
+    const b = s.b; if (RING.remaining(s)) RING.shatter(s); s.free = s.escaped = true; confetti(s, 160); sfx(s, 1.4); swell(s, 1);
+    title(s, cfg.winText, "#fff", CY, 130, 3);
+    a = a == null ? Math.atan2(b.y - CY, b.x - CX) : a; b.vx = Math.cos(a) * s.v * 1.8; b.vy = Math.sin(a) * s.v * 1.8;
   },
-  onDrop(s) { if (!s.escaped) this.escape(s); },
+  onDrop(s) { if (!s.escaped) RING.finale(s); },
   step(s, dt) {
-    const b = s.b; b.x += b.vx * dt; b.y += b.vy * dt;
+    const b = s.b;
     if (!s.free) {
-      RING.steer(s, dt, [b]);
-      const a = Math.atan2(b.y - CY, b.x - CX), R = RING.wall(s, a) - Math.max(1, s.rs.sp * cfg.ringW) / 2;
-      if (Math.hypot(b.x - CX, b.y - CY) > R - b.r) {
-        const k = RING.touch(s, b, a);
-        bounceInCircle(b, R); jitter(s, b, 0.35); keepSpeed(b, s.v);
-        if (!k) { burst(s, b.x, b.y, 6, 260, () => RING.col(s, s.rs.broken), 0.35, 4); sfx(s, 0.5); }
-      }
-      if (s.drop == null && s.t >= s.T) this.escape(s);
-    } else if (cfg.neverStop) {
-      if (screenBounce(b)) { jitter(s, b, 0.3); burst(s, b.x, b.y, 18, 500, () => pal(s.rng()), 0.6, 5); sfx(s, 0.7); }
+      if (s.rs.fin !== 2) { b.x += b.vx * dt; b.y += b.vy * dt; }
+      RING.step(s, dt, [b], (ball, a) => this.escape(s, a));
+      if (!s.free && s.rs.fin !== 2 && s.drop != null && s.t > s.drop + 6) this.escape(s);   // safety: never stuck after the drop
+    } else {
+      b.x += b.vx * dt; b.y += b.vy * dt;
+      if (cfg.neverStop) { if (screenBounce(b)) { jitter(s, b, 0.3); burst(s, b.x, b.y, 14, 420, () => pal(s.rng()), 0.5, 5); sfx(s, 0.6); } }
     }
     s.trail.push([b.x, b.y]); while (s.trail.length > cfg.ballTrail) s.trail.shift();
   },
   draw(c, s) {
-    RING.draw(c, s);
+    RING.drawBack(c, s); RING.draw(c, s);
     const b = s.b, n = s.trail.length;
-    if (n > 1) { c.save(); c.globalCompositeOperation = "lighter"; c.lineCap = "round";
-      for (let i = 1; i < n; i++) { c.globalAlpha = i / n * 0.8; c.strokeStyle = cfg.ballColor; c.lineWidth = b.r * 1.3 * i / n; c.beginPath(); c.moveTo(s.trail[i - 1][0], s.trail[i - 1][1]); c.lineTo(s.trail[i][0], s.trail[i][1]); c.stroke(); }
+    if (n > 1) { c.save(); c.lineCap = "round"; c.strokeStyle = cfg.ballColor;
+      for (let i = 1; i < n; i++) { c.globalAlpha = i / n * 0.7; c.lineWidth = b.r * 0.9 * i / n; c.beginPath(); c.moveTo(s.trail[i - 1][0], s.trail[i - 1][1]); c.lineTo(s.trail[i][0], s.trail[i][1]); c.stroke(); }
       c.restore(); }
-    ballDraw(c, b.x, b.y, b.r * (1 + (cfg.pulse ? beat() * 0.25 * cfg.pulseAmt : 0)), cfg.ballColor, s.free ? pal(s.t * 0.3) : cfg.ballColor, true);
+    ballDraw(c, b.x, b.y, b.r, cfg.ballColor, cfg.ballColor, true);
   },
-  hud(c, s) {
-    if (s.escaped) return; const left = s.rs.N - s.rs.broken;
-    c.save(); c.globalAlpha = 0.55; glowText(c, left.toLocaleString(), CX, CY, Math.min(150, cfg.innerR * 0.62) * (cfg.counterScale || 1), cfg.counterColor || "#ffffff", 900, false); c.restore();
-  },
+  hud(c, s) { if (!s.escaped) RING.hud(c, s); },
 };
 
 // ============================================================ Elimination
@@ -464,7 +502,7 @@ STYLES.grow = {
 
 // ============================================================ Escape race (new)
 STYLES.race = {
-  name: "Escape Race", desc: "Several balls race to break out of the rings first", tier: "pro", isNew: true, names: true,
+  name: "Escape Race", desc: "Several balls race through the ring gaps. Whoever finds the channel on the drop escapes", tier: "pro", isNew: true, names: true,
   hook: s => "Which ball escapes first?",
   settings: [
     R("count", "Racers", 2, 8, 1, 4),
@@ -472,44 +510,36 @@ STYLES.race = {
     SEL("rings", "Rings", [[200, "200"], [500, "500"], [1000, "1,000"], [3000, "3,000"]], 1000),
     ...RING_LOOK,
     R("speed", "Ball speed", 0.3, 2.5, 0.05, 1),
-    R("ballSize", "Ball size", 10, 40, 1, 20),
-    R("curve", "Break pacing", 0.6, 3, 0.05, 1.5),
+    R("ballSize", "Ball size", 10, 40, 1, 18),
     TXT("winText", "Winner text ({name})", "{name} ESCAPED FIRST!"),
   ],
   init(s) {
-    RING.init(s, cfg.rings, Math.max(cfg.innerR, 170), cfg.spacing); s.done = false; s.v = cfg.speed * 760;
+    RING.init(s, cfg.rings, Math.max(cfg.innerR, 170), cfg.spacing); s.done = false; s.v = cfg.speed * 400;
     const names = pickNames(s, cfg.count);
     s.balls = names.map((name, i) => { const a = i / names.length * TAU + 0.3, va = s.rng() * TAU;
-      return { x: CX + Math.cos(a) * 70, y: CY + Math.sin(a) * 70, vx: Math.cos(va) * s.v, vy: Math.sin(va) * s.v, r: cfg.ballSize, name, col: colorAt(i, names.length, s), score: 0, glow: 0 }; });
+      return { x: CX + Math.cos(a) * 60, y: CY + Math.sin(a) * 60, vx: Math.cos(va) * s.v, vy: Math.sin(va) * s.v, r: cfg.ballSize, name, col: colorAt(i, names.length, s), score: 0 }; });
   },
-  finish(s) {
-    s.done = true; const w = s.balls.slice().sort((a, b) => b.score - a.score)[0]; s.winner = w; sfx(s, 1.5);
-    RING.shatter(s); confetti(s, 220);
-    title(s, cfg.winText.replace("{name}", w.name.toUpperCase()), w.col, CY + 640, 90, 3);
-    const a = Math.atan2(w.y - CY, w.x - CX); w.vx = Math.cos(a) * s.v * 1.6; w.vy = Math.sin(a) * s.v * 1.6;
+  finish(s, w, a) {
+    if (s.done) return; s.done = true; if (RING.remaining(s)) RING.shatter(s);
+    w = w || s.balls.slice().sort((x, y) => y.score - x.score)[0]; s.winner = w; sfx(s, 1.5); swell(s, 1); confetti(s, 200);
+    title(s, cfg.winText.replace("{name}", w.name.toUpperCase()), w.col, CY + 640, 84, 3);
+    a = a == null ? Math.atan2(w.y - CY, w.x - CX) : a; w.vx = Math.cos(a) * s.v * 1.8; w.vy = Math.sin(a) * s.v * 1.8;
   },
-  onDrop(s) { if (!s.done) this.finish(s); },
+  onDrop(s) { if (!s.done) RING.finale(s); },
   step(s, dt) {
-    if (!s.done) RING.steer(s, dt, s.balls);
-    for (const b of s.balls) {
-      b.x += b.vx * dt; b.y += b.vy * dt;
-      if (s.done) { if (b === s.winner) screenBounce(b); else bounceInCircle(b, s.rs.rin); continue; }
-      const a = Math.atan2(b.y - CY, b.x - CX), R = RING.wall(s, a) - Math.max(1, s.rs.sp * cfg.ringW) / 2;
-      if (Math.hypot(b.x - CX, b.y - CY) > R - b.r) {
-        const k = RING.touch(s, b, a); if (k) { b.score += k; b.glow = 1; }
-        bounceInCircle(b, R); jitter(s, b, 0.35); keepSpeed(b, s.v);
-      }
-    }
-    for (let i = 0; i < s.balls.length; i++) for (let j = i + 1; j < s.balls.length; j++) collide(s.balls[i], s.balls[j]);
-    for (const b of s.balls) { keepSpeed(b, s.v * (b === s.winner ? 1.6 : 1)); b.glow *= Math.exp(-dt * 6); }
-    if (s.drop == null && s.t >= s.T && !s.done) this.finish(s);
+    const cap = s.rs.fin === 2 ? s.rs.cap : null;
+    for (const b of s.balls) if (b !== cap) { b.x += b.vx * dt; b.y += b.vy * dt; }
+    if (!s.done) {
+      RING.step(s, dt, s.balls.filter(b => b !== cap), (b, a) => this.finish(s, b, a));
+      if (!s.done && s.drop != null && s.t > s.drop + 6) this.finish(s);
+    } else for (const b of s.balls) { if (b === s.winner) screenBounce(b); else bounceInCircle(b, s.rs.rin); }
+    for (let i = 0; i < s.balls.length; i++) for (let j = i + 1; j < s.balls.length; j++) if (s.balls[i] !== cap && s.balls[j] !== cap) collide(s.balls[i], s.balls[j]);
+    for (const b of s.balls) if (b !== cap) keepSpeed(b, s.v * (b === s.winner ? 1.8 : 1));
     if (s.done) winFireworks(s, 0.5);
   },
-  draw(c, s) {
-    RING.draw(c, s);
-    for (const b of s.balls) { labelBall(c, b, b.name.slice(0, 6)); if (b.glow > 0.05) { c.strokeStyle = `rgba(255,255,255,${b.glow})`; c.lineWidth = 4; c.beginPath(); c.arc(b.x, b.y, b.r + 6, 0, TAU); c.stroke(); } }
-  },
+  draw(c, s) { RING.drawBack(c, s); RING.draw(c, s); for (const b of s.balls) labelBall(c, b, b.name.slice(0, 6)); },
   hud(c, s) {
+    if (!s.done) RING.hud(c, s);
     const best = Math.max(1, ...s.balls.map(b => b.score)), sorted = s.balls.slice().sort((a, b) => b.score - a.score);
     c.fillStyle = "rgba(0,0,0,.6)"; roundRect(c, CX - 320, 340, 640, sorted.length * 46 + 14, 18); c.fill();
     sorted.forEach((b, i) => { const y = 370 + i * 46, w = 600 * b.score / best;

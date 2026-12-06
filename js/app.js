@@ -72,8 +72,8 @@ const COMMON = {
     SEL("sfxScale", "Scale", [["penta", "Pentatonic"], ["major", "Major"], ["minor", "Minor"]], "penta", whenSfx),
     R("sfxVol", "Hit volume", 0, 1, 0.05, 0.5, whenSfx),
     R("musicVol", "Music volume", 0, 1.5, 0.05, 1),
-    SEL("musicFx", "Music moves", [["react", "Quiet, swells on every hit, full on the drop"], ["build", "Builds up, full on the drop"], ["off", "Steady volume"]], "react"),
-    R("musicLo", "Quiet level", 0.05, 0.9, 0.05, 0.35, { when: c => c.musicFx !== "off", hint: "How low the music sits before it swells." }),
+    SEL("musicFx", "Music moves", [["under", "Underwater + quieter while trapped, clear + loud when it breaks out"], ["react", "Quieter while trapped, swells on hits"], ["build", "Builds up, full on the drop"], ["off", "Steady volume"]], "under"),
+    R("musicLo", "Volume while trapped", 0.05, 0.9, 0.05, 0.5, { when: c => c.musicFx !== "off", hint: "The music opens up for a moment on every ring/hit, and for good on the drop." }),
   ],
   export: [
     SEL("aspect", "Shape", [["9:16", "9:16 TikTok / Reels / Shorts"], ["1:1", "1:1 Square", "pro"], ["4:5", "4:5 Instagram feed", "pro"], ["16:9", "16:9 YouTube", "pro"]], "9:16"),
@@ -458,7 +458,7 @@ function start(rec, onDone) {
   cfg = buildCfg(curKey); if (seedOverride != null) cfg.seed = seedOverride; reset(); render();
   const a = ac(); a.resume();
   const master = a.createGain(); master.connect(a.destination);
-  const filt = a.createBiquadFilter(); filt.type = "lowpass"; filt.frequency.value = 22000;
+  const filt = a.createBiquadFilter(); filt.type = "lowpass"; filt.frequency.value = cfg.muffle ? 22000 : S.cut; filt.Q.value = 0.9;
   const mg = a.createGain(); mg.gain.value = cfg.musicVol * S.vol; filt.connect(mg); mg.connect(master);
   const bus = a.createGain(); bus.connect(master);
   const lead = 0.25, t0 = a.currentTime + lead;
@@ -487,7 +487,7 @@ function start(rec, onDone) {
   }
   playing = true; setBusy(true); lastHit = -1;
   status(rec ? "Recording… keep this tab open and in front until it finishes." : "Previewing…");
-  const wall0 = performance.now(), ac0 = a.currentTime; let wallClock = false, lastVol = S.vol;
+  const wall0 = performance.now(), ac0 = a.currentTime; let wallClock = false, lastVol = S.vol, lastCut = S.cut;
   const loop = () => {
     if (!playing || !$("prog")) return;
     const wall = (performance.now() - wall0) / 1000;
@@ -495,6 +495,7 @@ function start(rec, onDone) {
     const target = Math.max(0, wallClock ? wall - lead : a.currentTime - t0);
     advance(target);
     mg.gain.setTargetAtTime(cfg.musicVol * S.vol, a.currentTime, S.vol > lastVol ? 0.02 : 0.12); lastVol = S.vol;   // fast swell up, slower dip down
+    if (!cfg.muffle) filt.frequency.setTargetAtTime(S.cut, a.currentTime, S.cut > lastCut ? 0.015 : 0.09); lastCut = S.cut;
     for (const ev of SFXQ.splice(0)) playHit(a, Math.max(a.currentTime, wallClock ? a.currentTime : t0 + ev.at), ev, bus);
     render();
     $("prog").style.width = `${clamp(target / S.dur, 0, 1) * 100}%`;
