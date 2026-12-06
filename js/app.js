@@ -1,7 +1,8 @@
 "use strict";
 // Loopify Studio app: routing, generator pages built from each style's settings, plans + limits, playback + recording.
 const $ = id => document.getElementById(id);
-const CONFIG = { courseUrl: "https://loopifycourse.pages.dev" };
+const CONFIG = { courseUrl: "https://loopifycourse.pages.dev",
+  support: `Questions or problems? Message <a href="https://www.tiktok.com/@satisfy.loopz" target="_blank" rel="noopener">@satisfy.loopz on TikTok</a>.` };
 // Filled from /api/config when the site runs on Cloudflare with the server; otherwise everything stays on the Free plan.
 const ACCT = { server: false, clientId: "", pay: { pro: "", ultra: "" }, me: null };
 const DEV = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
@@ -24,7 +25,7 @@ const nice = k => k.replace("_", " + ").replace(/^./, c => c.toUpperCase());
 const whenSfx = { when: c => c.sfxOn };
 const SONG_F = [
   SEL("durMode", "Video length", [["song", "Rest of the song"], ["custom", "Custom"]], "song"),
-  R("dur", "Seconds", 5, 600, 1, 30, { when: c => c.durMode === "custom" }),
+  R("dur", "Seconds", 5, 600, 1, 30, { when: c => c.durMode === "custom", maxFn: () => LIMITS[plan()].maxLen }),
 ];
 const COMMON = {
   look: [
@@ -39,12 +40,12 @@ const COMMON = {
     CHK("trails", "Motion trails", false), R("trailFade", "Trail fade", 0.03, 0.6, 0.01, 0.2, { when: c => c.trails }),
     CHK("pulse", "Pulse to the beat", true), R("pulseAmt", "Pulse strength", 0.2, 3, 0.1, 1, { when: c => c.pulse }),
     R("parts", "Particles", 0, 2, 0.1, 1),
-    SEL("partStyle", "Particle shape", [["square", "Squares"], ["circle", "Dots"], ["spark", "Sparks", "pro"]], "square"),
+    SEL("partStyle", "Particle shape", [["circle", "Glowing dots"], ["square", "Squares"], ["spark", "Sparks", "pro"]], "circle"),
     { t: "skin", k: "useSkin", label: "Ball picture", def: false, tier: "pro" },
   ],
   drop: [
     CHK("muffle", "Muffle the music until the drop", false),
-    CHK("neverStop", "Once the drop hits, the ball never stops", false, { only: "neverStop" }),
+    CHK("neverStop", "Once the drop hits, the ball never stops", true, { only: "neverStop" }),
     CHK("shake", "Screen shake on the drop", true), CHK("flash", "White flash on the drop", true), CHK("punch", "Zoom punch on the drop", true),
     CHK("confetti", "Confetti", true), R("confettiAmt", "Confetti amount", 0.2, 3, 0.1, 1, { when: c => c.confetti }),
     CHK("slowmo", "Slow motion on the drop", false, { tier: "pro" }),
@@ -71,6 +72,8 @@ const COMMON = {
     SEL("sfxScale", "Scale", [["penta", "Pentatonic"], ["major", "Major"], ["minor", "Minor"]], "penta", whenSfx),
     R("sfxVol", "Hit volume", 0, 1, 0.05, 0.5, whenSfx),
     R("musicVol", "Music volume", 0, 1.5, 0.05, 1),
+    SEL("musicFx", "Music moves", [["react", "Quiet, swells on every hit, full on the drop"], ["build", "Builds up, full on the drop"], ["off", "Steady volume"]], "react"),
+    R("musicLo", "Quiet level", 0.05, 0.9, 0.05, 0.35, { when: c => c.musicFx !== "off", hint: "How low the music sits before it swells." }),
   ],
   export: [
     SEL("aspect", "Shape", [["9:16", "9:16 TikTok / Reels / Shorts"], ["1:1", "1:1 Square", "pro"], ["4:5", "4:5 Instagram feed", "pro"], ["16:9", "16:9 YouTube", "pro"]], "9:16"),
@@ -100,6 +103,7 @@ function effVal(key, f) {
     v = o[0];
   }
   if (typeof f.def === "number") v = +v;
+  if (f.t === "range") v = clamp(v, f.min, f.maxFn ? f.maxFn() : f.max);
   return v;
 }
 function buildCfg(key) {
@@ -158,11 +162,12 @@ function afterAccountChange() {
   renderAcct(); refreshQuota();
   if (curKey && location.hash.startsWith("#/make/") && !playing) genPage(curKey);
   else if (location.hash.startsWith("#/pricing")) pricingPage();
+  else if (location.hash.startsWith("#/account")) accountPage();
 }
 function renderAcct() {
   const p = plan(), me = ACCT.me, el = $("acct");
   el.innerHTML = `<span class="planpill ${p}">${p.toUpperCase()}</span>` +
-    (me ? `<span class="hint" title="${esc(me.email)}">${esc(me.name || me.email)}</span><button id="signout">Sign out</button>` : `<button id="signin">Sign in with Google</button>`);
+    (me ? `<a class="hint acctlink" href="#/account" title="${esc(me.email)}">${esc(me.name || me.email)} ▾</a><button id="signout">Sign out</button>` : `<button id="signin">Sign in with Google</button>`);
   if ($("signin")) $("signin").onclick = signIn;
   if ($("signout")) $("signout").onclick = () => { store.set("gtok", null); ACCT.me = null; try { google.accounts.id.disableAutoSelect(); } catch (e) {} afterAccountChange(); };
 }
@@ -199,9 +204,11 @@ const view = $("view");
 function route() {
   stopAll(false); stopListen();
   const h = location.hash.replace(/^#\/?/, ""), [page, arg] = h.split("/");
-  document.querySelectorAll("[data-nav]").forEach(a => a.classList.toggle("on", a.dataset.nav === (page === "pricing" ? "pricing" : "home")));
+  document.querySelectorAll("[data-nav]").forEach(a => a.classList.toggle("on", a.dataset.nav === (["pricing", "faq", "account"].includes(page) ? page : "home")));
   if (page === "make" && STYLES[arg]) genPage(arg);
   else if (page === "pricing") pricingPage();
+  else if (page === "account") accountPage();
+  else if (INFO[page]) infoPage(page);
   else homePage();
   window.scrollTo(0, 0);
   renderAcct();
@@ -244,12 +251,14 @@ function homePage() {
 // ------------------------------------------------------------ generator page
 let curKey = null, ROWS = [];
 function fieldEl(key, f) {
-  const locked = !!(f.tier && !allowed(f.tier)), v = locked ? f.def : rawVal(key, f);
+  const locked = !!(f.tier && !allowed(f.tier)), mx = f.maxFn ? f.maxFn() : f.max;
+  let v = locked ? f.def : rawVal(key, f); if (f.t === "range") v = clamp(+v, f.min, mx);
   const lock = locked ? `<span class="lock" data-up="${f.tier}">🔒 ${tierName(f.tier)}</span>` : "";
   const dis = locked ? "disabled" : "";
   const w = document.createElement("div");
   if (f.t === "check") w.innerHTML = `<label class="check ${locked ? "locked" : ""}"><input type="checkbox" ${v ? "checked" : ""} ${dis}> ${f.label}${lock}</label>`;
-  else if (f.t === "range") w.innerHTML = `<div class="row ${locked ? "locked" : ""}"><label>${f.label}</label><input type="range" min="${f.min}" max="${f.max}" step="${f.step}" value="${v}" ${dis}><output>${v}</output>${lock}</div>`;
+  else if (f.t === "range") w.innerHTML = `<div class="row ${locked ? "locked" : ""}"><label>${f.label}</label><input type="range" min="${f.min}" max="${mx}" step="${f.step}" value="${v}" ${dis}><output>${v}</output>${lock}</div>` +
+    (f.maxFn && mx < f.max ? `<div class="hint">Your plan allows up to ${mx} s. <a href="#/pricing">Pro goes to 3 min</a>.</div>` : "");
   else if (f.t === "select") {
     const opts = f.opts.map(o => { const ok = optOK(o); return `<option value="${esc(o[0])}" ${String(o[0]) === String(effVal(key, f)) ? "selected" : ""} ${ok ? "" : "disabled"}>${esc(o[1])}${ok ? "" : " 🔒 " + tierName(o[2])}</option>`; }).join("");
     w.innerHTML = `<div class="row ${locked ? "locked" : ""}"><label>${f.label}</label><select ${dis}>${opts}</select>${lock}</div>`;
@@ -345,7 +354,7 @@ function drawWave() {
   env.forEach((v, i) => { const h = v / envMax * (Hd - 20), t = i / 20; c.fillStyle = t < startOff || t > end ? "#2a2a38" : "#5d5d80"; c.fillRect(i * bw, (Hd - h) / 2, Math.max(1, bw), h); });
   c.fillStyle = "#fff"; c.fillRect(x(startOff) - 2, 0, 4, Hd);
   if (dropAt != null) { c.fillStyle = "#ff3d8b"; c.fillRect(x(dropAt) - 3, 0, 6, Hd); }
-  if (previewSrcStart != null && AC) { const p = AC.currentTime - previewSrcStart + previewFrom; if (p >= 0 && p <= dur) { c.fillStyle = "#00e5ff"; c.fillRect(x(p) - 1, 0, 2, Hd); } }
+  if (previewSrc && LISTEN) { const p = LISTEN.currentTime; if (p >= 0 && p <= dur) { c.fillStyle = "#00e5ff"; c.fillRect(x(p) - 2, 0, 4, Hd); } }
 }
 function updateMarkInfo() {
   const el = $("markInfo"); if (!el) return;
@@ -355,14 +364,24 @@ function updateMarkInfo() {
     (rest > cap ? `<br>${plan() === "free" ? "Free" : tierName(plan())} videos stop at ${fmt(cap)}.${plan() === "free" ? ` <a href="#/pricing">Pro goes up to 3 min.</a>` : ""}` : "") +
     (dropAt != null && dropAt - startOff > cap ? `<br><b style="color:#ff8fa3">The drop is past the end. Move the start closer to it.</b>` : "");
 }
-function stopListen() { if (previewSrc) { try { previewSrc.stop(); } catch (e) {} previewSrc = null; } previewSrcStart = null; if ($("listen")) $("listen").textContent = "▶ Listen"; drawWave(); }
+// Listening uses a plain <audio> player: it works on every browser (and on iPhones in silent mode), unlike Web Audio.
+let LISTEN = null, listenEnd = null;
+function stopListen() {
+  if (LISTEN) LISTEN.pause(); previewSrc = null; previewSrcStart = null; listenEnd = null;
+  if ($("listen")) $("listen").textContent = "▶ Listen"; drawWave();
+}
 function listenFrom(t, len) {
-  stopListen(); const a = ac(); a.resume();
-  previewSrc = a.createBufferSource(); previewSrc.buffer = song; previewSrc.connect(a.destination);
-  previewFrom = t; previewSrcStart = a.currentTime; previewSrc.start(0, t, len);
-  previewSrc.onended = () => { previewSrc = null; previewSrcStart = null; if ($("listen")) $("listen").textContent = "▶ Listen"; drawWave(); };
+  stopListen(); if (!LISTEN) return status("Pick the song file again to listen.");
+  LISTEN.currentTime = t; LISTEN.volume = 1; listenEnd = len ? t + len : null;
+  const p = LISTEN.play();
+  previewSrc = LISTEN; previewSrcStart = 0;
+  if (p && p.catch) p.catch(err => { stopListen(); status("Your browser blocked the sound (" + err.name + "). Click Listen again, and check the tab isn't muted."); });
   $("listen").textContent = "■ Stop";
-  const tick = () => { if (previewSrcStart != null) { drawWave(); requestAnimationFrame(tick); } }; tick();
+  const tick = () => {
+    if (previewSrc !== LISTEN) return;
+    if (LISTEN.ended || (listenEnd != null && LISTEN.currentTime >= listenEnd)) return stopListen();
+    drawWave(); requestAnimationFrame(tick);
+  }; requestAnimationFrame(tick);
 }
 function songChanged() { ["listen", "hearDrop", "autoDrop", "noDrop"].forEach(id => $(id) && ($(id).disabled = !song)); updateMarkInfo(); drawWave(); resetAndDraw(); for (const k in THUMBS) delete THUMBS[k]; }
 function wireSong() {
@@ -370,7 +389,10 @@ function wireSong() {
     const f = e.target.files[0]; if (!f) return;
     status("Reading song…");
     try {
-      loadSong(await ac().decodeAudioData(await f.arrayBuffer()), f.name.replace(/\.[^.]+$/, ""));
+      stopListen(); if (LISTEN) URL.revokeObjectURL(LISTEN.src);
+      LISTEN = new Audio(URL.createObjectURL(f)); LISTEN.preload = "auto";
+      const a = ac(); a.resume();
+      loadSong(await a.decodeAudioData(await f.arrayBuffer()), f.name.replace(/\.[^.]+$/, ""));
       songChanged();
       status(`Loaded “${songName}”. ${dropAt != null ? "Drop guessed at " + fmt(dropAt) + ". Check it with Hear drop." : "No clear drop found. Click the waveform to set it."}`);
     } catch (err) { status("Couldn't read that file. Try an MP3, M4A or WAV."); }
@@ -437,7 +459,7 @@ function start(rec, onDone) {
   const a = ac(); a.resume();
   const master = a.createGain(); master.connect(a.destination);
   const filt = a.createBiquadFilter(); filt.type = "lowpass"; filt.frequency.value = 22000;
-  const mg = a.createGain(); mg.gain.value = cfg.musicVol; filt.connect(mg); mg.connect(master);
+  const mg = a.createGain(); mg.gain.value = cfg.musicVol * S.vol; filt.connect(mg); mg.connect(master);
   const bus = a.createGain(); bus.connect(master);
   const lead = 0.25, t0 = a.currentTime + lead;
   if (song) {
@@ -465,12 +487,14 @@ function start(rec, onDone) {
   }
   playing = true; setBusy(true); lastHit = -1;
   status(rec ? "Recording… keep this tab open and in front until it finishes." : "Previewing…");
-  const wall0 = performance.now(), ac0 = a.currentTime; let wallClock = false;
+  const wall0 = performance.now(), ac0 = a.currentTime; let wallClock = false, lastVol = S.vol;
   const loop = () => {
+    if (!playing || !$("prog")) return;
     const wall = (performance.now() - wall0) / 1000;
-    if (!wallClock && wall > 0.8 && a.currentTime - ac0 < 0.2) wallClock = true;   // audio clock stuck (no sound device)
+    if (!wallClock && wall > 0.8 && a.currentTime - ac0 < 0.2) { wallClock = true; if (song) status("No sound is playing: your browser hasn't started audio. Click anywhere on the page, check the tab isn't muted, then try again."); }   // audio clock stuck
     const target = Math.max(0, wallClock ? wall - lead : a.currentTime - t0);
     advance(target);
+    mg.gain.setTargetAtTime(cfg.musicVol * S.vol, a.currentTime, S.vol > lastVol ? 0.02 : 0.12); lastVol = S.vol;   // fast swell up, slower dip down
     for (const ev of SFXQ.splice(0)) playHit(a, Math.max(a.currentTime, wallClock ? a.currentTime : t0 + ev.at), ev, bus);
     render();
     $("prog").style.width = `${clamp(target / S.dur, 0, 1) * 100}%`;
@@ -558,8 +582,95 @@ function pricingPage() {
   });
 }
 
+// ------------------------------------------------------------ account
+function accountPage() {
+  const me = ACCT.me, p = plan(), L = LIMITS[p];
+  const card = (h, body) => `<div class="sec" style="padding:18px 20px;margin-bottom:14px"><h3 style="margin:0 0 10px">${h}</h3>${body}</div>`;
+  let html = `<section class="hero" style="padding-bottom:10px"><h1>Your <span class="grad">account</span></h1></section><div class="doc">`;
+  if (!ACCT.server) html += card("Accounts aren't switched on here", `<p>This copy of the site runs without the account server. You can still make free videos.</p>`);
+  else if (!me) html += card("Sign in", `<p>Loopify Studio uses <b>Sign in with Google</b>. There's no separate password to make, remember or reset: Google keeps your account safe.</p>
+      <p><button class="primary" id="accSignin">Sign in with Google</button></p>
+      <p class="hint">Forgot your password or want to change it? Do that in your <a href="https://myaccount.google.com/security" target="_blank" rel="noopener">Google account</a>.</p>`);
+  else {
+    html += card("Profile", `<p><b>${esc(me.name || "")}</b><br><span class="hint">${esc(me.email)}</span></p>
+      <p class="hint">You sign in with Google, so your password, 2-step verification and recovery options live in your <a href="https://myaccount.google.com/security" target="_blank" rel="noopener">Google account</a>.</p>
+      <div class="btnrow"><button id="accOut">Sign out</button></div>`);
+    html += card("Plan", `<p><span class="planpill ${p}">${p.toUpperCase()}</span></p>
+      <ul class="feats"><li>${p === "free" ? `${Math.max(0, LIMITS.free.perDay - quota())} of ${LIMITS.free.perDay} free videos left today` : "Unlimited videos"}</li>
+      <li>Videos up to ${L.maxLen >= 60 ? L.maxLen / 60 + " min" : L.maxLen + " s"}</li><li>${p === "free" ? "720p with a small watermark" : p === "pro" ? "Up to 1080p 60fps, no watermark" : "Up to 4K, no watermark, your own stamp"}</li></ul>
+      <div class="btnrow">${p === "ultra" ? "" : `<a class="btn primary" href="#/pricing">${p === "free" ? "Upgrade" : "Go Ultra"}</a>`}</div>`);
+    html += card("Billing &amp; cancelling", p === "free" ? `<p>You're on the Free plan, so there's nothing to pay or cancel.</p>` :
+      `<p>Payments are handled by <b>Payhip</b>, our checkout partner. We never see your card.</p>
+      <ol><li>Open the receipt email Payhip sent to <b>${esc(me.email)}</b> when you subscribed.</li><li>Click the link to manage your membership and choose <b>Cancel</b>.</li><li>Your plan goes back to Free as soon as Payhip tells us. You won't be charged again.</li></ol>
+      <p class="hint">Can't find the email? ${CONFIG.support}</p>`);
+    html += card("Delete my data", `<p>This removes your plan record and video counts from our server. Your videos are already on your device and stay there.</p>
+      ${p === "free" ? "" : `<p class="hint">Cancel your ${tierName(p)} plan first (see above).</p>`}
+      <div class="btnrow"><button id="accDel" ${p === "free" ? "" : "disabled"}>Delete my data</button></div>`);
+  }
+  html += `<p class="hint" style="text-align:center"><a href="#/faq">FAQ</a> · <a href="#/terms">Terms</a> · <a href="#/privacy">Privacy</a></p></div>`;
+  view.innerHTML = html;
+  if ($("accSignin")) $("accSignin").onclick = signIn;
+  if ($("accOut")) $("accOut").onclick = () => $("signout") && $("signout").click();
+  if ($("accDel")) $("accDel").onclick = () => modal("Delete your data?", "This permanently deletes your plan record and video counts from Loopify Studio. It can't be undone. You can sign in again later as a new Free user.",
+    [["Cancel"], ["Delete", async () => {
+      const r = await api("me", { method: "DELETE" }).catch(() => ({ status: 0 }));
+      if (r.status === 200) { store.set("gtok", null); ACCT.me = null; try { google.accounts.id.disableAutoSelect(); } catch (e) {} afterAccountChange(); modal("Deleted", "Your data was deleted and you've been signed out."); }
+      else if (r.status === 409) modal("Cancel your plan first", "You still have a paid plan. Cancel it on Payhip first, then delete your data.");
+      else modal("Couldn't delete", "Something went wrong. Please try again in a minute.");
+    }, true]]);
+}
+
+// ------------------------------------------------------------ FAQ, terms, privacy
+const UPDATED = "5 December 2026";
+const INFO = {
+  faq: { title: "FAQ", html: () => {
+    const qa = [
+      ["How does it work?", "Pick a generator, add a song, mark the beat drop (or let us find it), tweak the settings and hit <b>Make video</b>. Everything is made right in your browser and the video downloads to your device."],
+      ["Is my music uploaded anywhere?", "No. Your song never leaves your device. We only see your Google email (to know your plan) and how many videos you made today."],
+      ["Why do I need to sign in?", "Previews are free for everyone. Signing in with Google lets us count your free videos and unlock Pro or Ultra if you buy them. There's no password to make: Google handles that."],
+      ["How do I change or reset my password?", "There isn't a Loopify password. You sign in with Google, so change your password in your <a href=\"https://myaccount.google.com/security\" target=\"_blank\" rel=\"noopener\">Google account</a>."],
+      ["What do I get for free?", `${LIMITS.free.perDay} videos a day, the 5 basic generators, 720p, videos up to 30 seconds, and a small “Made with Loopify Studio” watermark.`],
+      ["What do Pro and Ultra add?", `Pro ($${PRICES.pro.m}/mo or $${PRICES.pro.y}/yr): unlimited videos, all generators, 1080p 60fps, no watermark, up to 3 minutes, hit sounds and more. Ultra ($${PRICES.ultra.m}/mo or $${PRICES.ultra.y}/yr): everything in Pro plus 4K, batches of 5, your own watermark and up to 10 minutes. See <a href="#/pricing">pricing</a>.`],
+      ["How do I pay?", "Checkout is run by Payhip. Sign in here first, then pay with the <b>same email</b> as your Google account so your plan finds you. It switches on within a minute; reload the page."],
+      ["How do I cancel?", "Open the receipt email from Payhip and use its link to manage your membership, then cancel. Your plan returns to Free right away and you won't be charged again. Details are on your <a href=\"#/account\">account page</a>."],
+      ["Do you give refunds?", "If something went wrong, message us within 14 days of paying and we'll sort it out. Refunds go back through Payhip."],
+      ["I can't hear the song", "Click <b>▶ Listen</b> once (browsers only play sound after a click), check the tab isn't muted, and turn your volume up. On iPhone, also check the silent switch."],
+      ["The drop is in the wrong place", "Click <b>Hear drop</b> to check it. To move it, keep “Click sets the drop” selected and click the waveform where the drop really hits."],
+      ["Why is my video a .webm file?", "Some browsers (like Firefox) can't make MP4s. WebM works on TikTok and YouTube; for Instagram, open it in CapCut and export. Chrome and Edge make MP4 directly."],
+      ["Can I make videos on my phone?", "Yes, but a computer is faster and more reliable for long or 4K videos. Keep the tab open and in front while it records."],
+      ["Can I post the videos and make money from them?", "Yes, the videos are yours. Just make sure you have the rights to the music you use."],
+      ["Something's broken", CONFIG.support],
+    ];
+    return qa.map(([q, a]) => `<details class="sec faq"><summary>${q}</summary><div class="body"><p>${a}</p></div></details>`).join("");
+  } },
+  terms: { title: "Terms of service", html: () => `<p class="hint">Last updated ${UPDATED}</p>
+    <h3>1. What this is</h3><p>Loopify Studio (“we”) is a website that lets you make music-synced satisfying videos in your browser. By using it you agree to these terms. If you don't agree, please don't use the site.</p>
+    <h3>2. Your account</h3><p>You sign in with Google. Keep your Google account secure; you're responsible for what happens under it. You must be old enough to use Google services in your country, and if you're under 18, a parent or guardian must agree to these terms and handle any payment.</p>
+    <h3>3. Plans and payments</h3><p>The Free plan has daily limits and a watermark. Pro and Ultra are subscriptions sold through Payhip at the prices shown on the pricing page, billed monthly or yearly until you cancel. Payhip's own terms also apply to the payment.</p>
+    <h3>4. Cancelling and refunds</h3><p>You can cancel any time from the link in your Payhip receipt email. Cancelling stops future payments, and your plan returns to Free. If something went wrong, contact us within 14 days of a payment and we'll look at a refund. Nothing here limits rights you have under your local consumer law.</p>
+    <h3>5. Your videos and your music</h3><p>The videos you make are yours. You're responsible for the songs and pictures you add: only use music and images you have the right to use, and follow the rules of the platforms you post to. We don't upload or store your songs.</p>
+    <h3>6. Fair use</h3><p>Don't try to break, overload, or get around the limits or watermark of the site, resell access, or use it for anything illegal. We may suspend accounts that do.</p>
+    <h3>7. No guarantees</h3><p>We work hard to keep the site running, but it's provided “as is”. We can't promise it will always be available or that every video will go viral. To the extent the law allows, we aren't liable for indirect losses, and our total liability is limited to what you paid us in the last 12 months.</p>
+    <h3>8. Changes</h3><p>We may update the site, the plans or these terms. If a change matters, we'll show it on the site before it applies. Price changes never affect a period you've already paid for.</p>
+    <h3>9. Contact</h3><p>${CONFIG.support}</p>` },
+  privacy: { title: "Privacy policy", html: () => `<p class="hint">Last updated ${UPDATED}</p>
+    <h3>What we collect</h3><ul><li><b>From Google sign-in:</b> your email address and first name. We don't get your Google password or contacts.</li><li><b>Usage:</b> how many videos you made each day and which plan you're on.</li><li><b>From Payhip:</b> when you buy or cancel, Payhip tells us the email and the plan.</li></ul>
+    <h3>What we don't collect</h3><p>Your songs, pictures and videos stay on your device. They're processed in your browser and never uploaded to us.</p>
+    <h3>Why</h3><p>Only to run your account: to know your plan, apply the free daily limit and unlock what you paid for. We don't sell your data or use it for ads.</p>
+    <h3>Where it's kept</h3><p>On Cloudflare's servers (our host). Payments are handled by Payhip under their privacy policy. Sign-in is handled by Google under theirs.</p>
+    <h3>Cookies and storage</h3><p>We don't use tracking or ad cookies. Your browser keeps your settings and sign-in on your device (local storage). Google sign-in may set its own cookies.</p>
+    <h3>Your choices</h3><p>You can sign out any time, and you can delete your data from your <a href="#/account">account page</a>. For anything else, contact us.</p>
+    <h3>Contact</h3><p>${CONFIG.support}</p>` },
+};
+function infoPage(k) {
+  const it = INFO[k];
+  view.innerHTML = `<section class="hero" style="padding-bottom:10px"><h1>${it.title}</h1></section><div class="doc">${it.html()}
+    <p class="hint" style="text-align:center;margin-top:24px"><a href="#/faq">FAQ</a> · <a href="#/terms">Terms</a> · <a href="#/privacy">Privacy</a> · <a href="#/account">Account</a></p></div>`;
+}
+
 // ------------------------------------------------------------ boot
 $("courseLink").href = CONFIG.courseUrl;
+try { if (navigator.audioSession) navigator.audioSession.type = "playback"; } catch (e) {}   // iPhone: play sound even in silent mode
 route();
 (async () => {
   try {

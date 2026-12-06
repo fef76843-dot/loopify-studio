@@ -36,7 +36,7 @@ const THEMES = {
   vapor: ["#ff71ce", "#01cdfe", "#05ffa1", "#b967ff", "#fffb96"], blood: ["#8a0303", "#ff0000", "#ff4d4d", "#400000"],
 };
 let PAL = [];
-function hexRgb(h) { const n = parseInt(h.slice(1), 16); return [n >> 16, n >> 8 & 255, n & 255]; }
+function hexRgb(h) { if (h.length === 4) h = "#" + h[1] + h[1] + h[2] + h[2] + h[3] + h[3]; const n = parseInt(h.slice(1), 16); return [n >> 16, n >> 8 & 255, n & 255]; }
 function palRgb(u) {
   u = ((u % 1) + 1) % 1; const x = u * PAL.length, i = Math.floor(x), f = x - i;
   const a = PAL[i % PAL.length], b = PAL[(i + 1) % PAL.length];
@@ -94,10 +94,11 @@ function findDrop(fr, d) {
   return Math.round(bi / fps * 10) / 10;
 }
 function findOnsets(fr) {
-  const out = []; let mx = 0; for (const f of fr) if (f > mx) mx = f; mx = mx || 1; let last = -99;
+  const out = []; let last = -99;
   for (let i = 8; i < fr.length; i++) {
     let m = 0; for (let j = i - 8; j < i; j++) m += fr[j]; m /= 8;
-    if (fr[i] > m * 1.3 && fr[i] > 0.25 * mx && i - last >= 5) { out.push(i / 20); last = i; }
+    let mx = 0; for (let j = Math.max(0, i - 80); j < Math.min(fr.length, i + 80); j++) if (fr[j] > mx) mx = fr[j];   // loudness nearby (±4 s), so quiet intros still have beats
+    if (fr[i] > m * 1.3 && fr[i] > 0.3 * mx && mx > 1e-4 && i - last >= 5) { out.push(i / 20); last = i; }
   }
   return out;
 }
@@ -120,13 +121,28 @@ function reset() {
   let drop = dropAt != null && song ? dropAt - startOff : null;
   if (drop != null && (drop < 1 || drop > dur - 0.5)) drop = null;
   S = { t: 0, at: 0, dur, drop, T: drop != null ? drop : dur * 0.8, rng: mulberry(cfg.seed | 0), parts: [], texts: [], shake: 0, flash: 0, punch: 0,
-        dropped: false, onsetI: 0, style: STYLES[cfg.style] || STYLES.rings, stars: null, note: 0 };
+        dropped: false, onsetI: 0, style: STYLES[cfg.style] || STYLES.rings, stars: null, note: 0, sw: 0, vol: 1, zaps: [], title: null };
+  S.vol = musicVol(S);
   while (S.onsetI < onsets.length && onsets[S.onsetI] < startOff) S.onsetI++;
   if (cfg.bgMode === "stars") { const r = mulberry(99); S.stars = Array.from({ length: 240 }, () => [r() * W, r() * H, r() * 2 + 0.5, r()]); }
   SFXQ.length = 0;
   S.style.init(S);
 }
-function sfx(s, v = 1, note = null) { if (cfg.sfxOn && SFXQ.length < 64) SFXQ.push({ at: s.at, v, note }); }
+function sfx(s, v = 1, note = null) { swell(s, 0.22 * v); if (cfg.sfxOn && SFXQ.length < 64) SFXQ.push({ at: s.at, v, note }); }
+// music volume: dips low while waiting, swells on every hit/break, goes full on the drop (app.js applies S.vol to the song)
+function swell(s, a = 1) { s.sw = Math.min(1.3, s.sw + a); }
+function musicVol(s) {
+  const mode = cfg.musicFx || "off", lo = cfg.musicLo == null ? 0.35 : cfg.musicLo;
+  if (mode === "off" || !song) return 1;
+  const done = s.dropped || s.t >= s.T;
+  if (done) return 1;
+  if (mode === "build") { const u = clamp(s.t / s.T, 0, 1), pre = s.T - s.t; return pre < 0.6 ? lo * 0.6 : lerp(lo, 0.9, u * u); }
+  return lo + (1 - lo) * Math.min(1, s.sw);
+}
+// big winner / event title in the middle of the frame (pops in, glows)
+function title(s, txt, col = "#fff", y = CY - 520, size = 110, life = 99) { if (txt) s.title = { txt, col, y, size, t0: s.t, life }; }
+// lightning bolt between two points (drawn for a few frames)
+function zap(s, x1, y1, x2, y2, col = "#fff", life = 0.14) { if (s.zaps.length < 12) s.zaps.push({ x1, y1, x2, y2, col, life, max: life }); }
 function spawn(s, x, y, vx, vy, col, life, size, grav = 600) {
   if (s.parts.length > 3500) return;
   s.parts.push({ x, y, vx, vy, col, life, max: life, size, grav });
@@ -163,6 +179,9 @@ function step(dt) {
   for (const t of s.texts) { t.life -= dt; t.y -= 40 * dt; }
   if (s.texts.length) s.texts = s.texts.filter(t => t.life > 0);
   s.shake *= Math.exp(-dt * 5); s.flash *= Math.exp(-dt * 4); s.punch *= Math.exp(-dt * 6);
+  s.sw *= Math.exp(-dt * 2.2);
+  for (const z of s.zaps) z.life -= dt; if (s.zaps.length) s.zaps = s.zaps.filter(z => z.life > 0);
+  s.vol = musicVol(s);
 }
 // advance the sim to audio time `target` with a fixed 1/240 s step (slow-mo stretches sim time, not audio time)
 function advance(target) {
@@ -199,36 +218,83 @@ function wrapText(c, text, x, y, maxW, lh) {
   lines.forEach((l, i) => { c.strokeText(l, x, y + i * lh); c.fillText(l, x, y + i * lh); });
   return lines.length;
 }
+// glossy ball: soft glow, colored body, light highlight (like a lit marble)
+function shade(hex, k) { const [r, g2, b] = hex[0] === "#" ? hexRgb(hex) : (hex.match(/\d+/g) || [255, 255, 255]).map(Number); return `rgb(${clamp(r * k, 0, 255) | 0},${clamp(g2 * k, 0, 255) | 0},${clamp(b * k, 0, 255) | 0})`; }
 function ballDraw(c, x, y, r, fill = "#fff", glowCol = "#fff", skin = false) {
-  if (cfg.glow) { c.shadowColor = glowCol; c.shadowBlur = r * 1.6 * cfg.glowAmt; }
-  c.fillStyle = fill; c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill(); c.shadowBlur = 0;
+  if (cfg.glow) { c.save(); c.globalCompositeOperation = "lighter"; const gr = c.createRadialGradient(x, y, r * 0.6, x, y, r * 2.6);
+    gr.addColorStop(0, glowCol); gr.addColorStop(1, "rgba(0,0,0,0)"); c.globalAlpha = 0.32 * cfg.glowAmt; c.fillStyle = gr; c.beginPath(); c.arc(x, y, r * 2.6, 0, TAU); c.fill(); c.restore(); }
+  const gr = c.createRadialGradient(x - r * 0.35, y - r * 0.4, r * 0.08, x, y, r);
+  gr.addColorStop(0, "#fff"); gr.addColorStop(0.28, fill); gr.addColorStop(1, shade(fill, 0.55));
+  c.fillStyle = gr; c.beginPath(); c.arc(x, y, r, 0, TAU); c.fill();
   if (skin && SKIN && cfg.useSkin) { c.save(); c.beginPath(); c.arc(x, y, r, 0, TAU); c.clip(); c.drawImage(SKIN, x - r, y - r, r * 2, r * 2); c.restore(); }
 }
 function labelBall(c, b, txt) {
   ballDraw(c, b.x, b.y, b.r, b.col, b.col);
-  let fs = b.r * 0.62; c.font = font(fs, 800);
-  while (c.measureText(txt).width > b.r * 1.8 && fs > 10) { fs -= 2; c.font = font(fs, 800); }
-  c.textAlign = "center"; c.textBaseline = "middle"; c.lineWidth = 4; c.strokeStyle = "rgba(0,0,0,.6)"; c.fillStyle = "#fff";
-  c.strokeText(txt, b.x, b.y + 1); c.fillText(txt, b.x, b.y + 1);
+  c.textAlign = "center"; c.textBaseline = "middle"; c.lineJoin = "round";
+  let fs = b.r * 0.6; c.font = font(fs, 800);
+  while (c.measureText(txt).width > b.r * 1.75 && fs > b.r * 0.38) { fs -= 1; c.font = font(fs, 800); }
+  if (c.measureText(txt).width <= b.r * 1.8) { c.lineWidth = Math.max(3, fs * 0.16); c.strokeStyle = "rgba(0,0,0,.55)"; c.fillStyle = "#fff"; c.strokeText(txt, b.x, b.y + 1); c.fillText(txt, b.x, b.y + 1); return; }
+  fs = Math.max(22, b.r * 0.62); c.font = font(fs, 800); c.lineWidth = 6; c.strokeStyle = "#000"; c.fillStyle = "#fff";   // too long: name under the ball
+  c.strokeText(txt, b.x, b.y + b.r + fs * 0.75); c.fillText(txt, b.x, b.y + b.r + fs * 0.75);
 }
-function bigCounter(c, n, y = CY, size = 120) {
-  size *= cfg.counterScale || 1;
-  c.font = font(size); c.textAlign = "center"; c.textBaseline = "middle";
-  c.lineWidth = size * 0.12; c.strokeStyle = "#000"; c.fillStyle = cfg.counterColor || "#fff"; c.strokeText(n, CX, y); c.fillText(n, CX, y);
+// neon line: soft wide glow + bright core. path() must build the path (beginPath ... ) without stroking
+function neon(c, col, w, path, glow = 1) {
+  if (cfg.glow && glow > 0) { c.save(); c.globalCompositeOperation = "lighter"; c.strokeStyle = col;
+    c.globalAlpha = 0.12 * glow * cfg.glowAmt; c.lineWidth = w * 5; path(); c.stroke();
+    c.globalAlpha = 0.28 * glow * cfg.glowAmt; c.lineWidth = w * 2.4; path(); c.stroke(); c.restore(); }
+  c.strokeStyle = col; c.lineWidth = w; path(); c.stroke();
+  c.save(); c.globalAlpha = 0.55; c.strokeStyle = "#fff"; c.lineWidth = Math.max(1, w * 0.3); path(); c.stroke(); c.restore();
 }
-function hudText(c, t, y, size = 46) {
-  size *= cfg.counterScale || 1;
-  c.font = font(size, 800); c.textAlign = "center"; c.textBaseline = "middle"; c.lineWidth = 8; c.strokeStyle = "#000"; c.fillStyle = cfg.counterColor || "#fff";
-  c.strokeText(t, CX, y); c.fillText(t, CX, y);
+function glowText(c, txt, x, y, size, col, w = 900, stroke = true) {
+  c.font = font(size, w); c.textAlign = "center"; c.textBaseline = "middle"; c.lineJoin = "round";
+  if (cfg.glow) { c.save(); c.shadowColor = col; c.shadowBlur = size * 0.45 * cfg.glowAmt; c.fillStyle = col; c.fillText(txt, x, y); c.restore(); }
+  if (stroke) { c.lineWidth = size * 0.1; c.strokeStyle = "rgba(0,0,0,.75)"; c.strokeText(txt, x, y); }
+  c.fillStyle = col; c.fillText(txt, x, y);
+}
+// small "Label: N" counter near the top (under the hook text), like the big satisfying pages use
+function topCounter(c, txt, col) { glowText(c, txt, CX, 400, 50 * (cfg.counterScale || 1), cfg.counterColor && cfg.counterColor !== "#ffffff" ? cfg.counterColor : col || "#ffd2a6", 800); }
+function bigCounter(c, n, y = CY, size = 120) { glowText(c, String(n), CX, y, size * (cfg.counterScale || 1), cfg.counterColor || "#fff", 900); }
+function hudText(c, t, y, size = 46) { glowText(c, t, CX, y, size * (cfg.counterScale || 1), cfg.counterColor || "#fff", 800); }
+// color legend: dot + name per player, knocked-out ones dimmed and crossed out
+function legend(c, items, y0) {
+  const fs = items.length > 14 ? 22 : 27, lh = fs * 1.35, cols = items.length > 10 ? 2 : 1, per = Math.ceil(items.length / cols);
+  if (y0 == null) y0 = H - 170 - per * lh;
+  c.font = font(fs, 800); c.textAlign = "left"; c.textBaseline = "middle";
+  items.forEach((it, i) => {
+    const x = 70 + Math.floor(i / per) * 250, y = y0 + (i % per) * lh;
+    c.globalAlpha = it.out ? 0.35 : 1; c.fillStyle = it.col; c.beginPath(); c.arc(x, y, fs * 0.32, 0, TAU); c.fill();
+    c.fillStyle = it.out ? "#aaa" : it.col; c.fillText(it.name.toUpperCase(), x + fs * 0.7, y);
+    if (it.out) { const w = c.measureText(it.name.toUpperCase()).width; c.fillRect(x + fs * 0.7, y, w, 2); }
+  });
+  c.globalAlpha = 1;
+}
+function drawZaps(c, s) {
+  if (!s.zaps.length) return;
+  c.save(); c.globalCompositeOperation = "lighter"; c.lineJoin = "round";
+  for (const z of s.zaps) {
+    const a = z.life / z.max, n = 7, dx = z.x2 - z.x1, dy = z.y2 - z.y1, len = Math.hypot(dx, dy) || 1, px = -dy / len, py = dx / len;
+    const pts = [[z.x1, z.y1]]; for (let i = 1; i < n; i++) { const o = (Math.random() - 0.5) * len * 0.28; pts.push([z.x1 + dx * i / n + px * o, z.y1 + dy * i / n + py * o]); } pts.push([z.x2, z.y2]);
+    const path = () => { c.beginPath(); pts.forEach(([x, y], i) => i ? c.lineTo(x, y) : c.moveTo(x, y)); };
+    c.globalAlpha = a; neon(c, z.col, 2.5, path, 1.2);
+  }
+  c.restore();
+}
+function drawTitle(c, s) {
+  const T = s.title; if (!T) return; const k = s.t - T.t0; if (k > T.life) return;
+  const pop = k < 0.25 ? 0.6 + 0.4 * Math.sin(k / 0.25 * Math.PI / 2) * 1.12 : 1 + 0.03 * Math.sin(k * 5);
+  c.save(); c.translate(CX, T.y); c.scale(pop, pop);
+  let size = T.size; c.font = font(size); while (c.measureText(T.txt).width > W - 120 && size > 40) { size -= 4; c.font = font(size); }
+  glowText(c, T.txt, 0, 0, size, T.col); c.restore();
 }
 function drawParts(c, s) {
   c.globalCompositeOperation = "lighter";
   const st = cfg.partStyle;
   for (const p of s.parts) {
-    c.globalAlpha = clamp(p.life / p.max, 0, 1);
-    if (st === "circle") { c.fillStyle = p.col; c.beginPath(); c.arc(p.x, p.y, p.size / 2, 0, TAU); c.fill(); }
-    else if (st === "spark") { c.strokeStyle = p.col; c.lineWidth = Math.max(1.5, p.size / 3); c.beginPath(); c.moveTo(p.x, p.y); c.lineTo(p.x - p.vx * 0.03, p.y - p.vy * 0.03); c.stroke(); }
-    else { c.fillStyle = p.col; c.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size); }
+    const a = clamp(p.life / p.max, 0, 1);
+    if (st === "square") { c.globalAlpha = a; c.fillStyle = p.col; c.fillRect(p.x - p.size / 2, p.y - p.size / 2, p.size, p.size); }
+    else if (st === "spark") { c.globalAlpha = a; c.strokeStyle = p.col; c.lineWidth = Math.max(1.5, p.size / 3); c.beginPath(); c.moveTo(p.x, p.y); c.lineTo(p.x - p.vx * 0.03, p.y - p.vy * 0.03); c.stroke(); }
+    else { c.fillStyle = p.col; if (cfg.glow && p.size > 3) { c.globalAlpha = a * 0.25; c.beginPath(); c.arc(p.x, p.y, p.size * 1.3, 0, TAU); c.fill(); }
+      c.globalAlpha = a; c.beginPath(); c.arc(p.x, p.y, p.size * 0.45, 0, TAU); c.fill(); }
   }
   c.globalAlpha = 1; c.globalCompositeOperation = "source-over";
 }
@@ -240,6 +306,7 @@ function render() {
   const z = 1 + 0.07 * s.punch, sx = Math.sin(s.t * 91) * 26 * s.shake, sy = Math.cos(s.t * 77) * 26 * s.shake;
   wg.setTransform(z, 0, 0, z, CX - CX * z + sx, CY - CY * z + sy);
   s.style.draw(wg, s);
+  drawZaps(wg, s);
   drawParts(wg, s);
   // 2) frame: world + floating text + counter
   fg.setTransform(1, 0, 0, 1, 0, 0); fg.globalAlpha = 1; fg.drawImage(wc, 0, 0);
@@ -247,6 +314,7 @@ function render() {
   fg.textAlign = "center"; fg.textBaseline = "middle"; fg.lineJoin = "round";
   for (const t of s.texts) { fg.globalAlpha = clamp(t.life / t.max * 1.5, 0, 1); fg.font = font(t.size); fg.lineWidth = 10; fg.strokeStyle = "#000"; fg.fillStyle = t.col; fg.strokeText(t.txt, t.x, t.y); fg.fillText(t.txt, t.x, t.y); }
   fg.globalAlpha = 1;
+  drawTitle(fg, s);
   if (cfg.counter && s.style.hud) s.style.hud(fg, s);
   // 3) output: crop/scale the frame, then overlays in output pixels
   const OW = cv.width, OH = cv.height, sc = OH / (ASPECTS[cfg.aspect] || ASPECTS["9:16"])[2];

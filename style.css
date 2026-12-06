@@ -108,3 +108,22 @@ footer a { color:#fff; }
   .stage { height:60vh; }
   .nav a { padding:7px 8px; }
 }
+/* account + info pages */
+.doc { max-width:760px; margin:0 auto; padding:0 20px 40px; line-height:1.6; color:#d8d8e6; }
+.doc h3 { color:#fff; margin:22px 0 6px; }
+.doc a, .faq a { color:#ff8fc0; }
+.doc ul, .doc ol { padding-left:22px; }
+.faq summary { font-weight:700; color:#fff; }
+.faq .body p { margin:6px 0 2px; color:#cfcfe0; }
+.btn { display:inline-block; padding:10px 16px; border-radius:10px; text-decoration:none; color:#fff; border:1px solid var(--line); background:#1b1b26; font-weight:700; }
+.btn.primary { background:linear-gradient(90deg,var(--accent),#7a5cff); border:0; }
+.acctlink { color:#cfcfe0; text-decoration:none; }
+.acctlink:hover { color:#fff; }
+.feats { padding-left:20px; margin:8px 0 12px; }
+@media (max-width: 620px) {
+  .top { flex-wrap:wrap; gap:8px; padding:10px 14px; }
+  .nav { order:3; flex-basis:100%; justify-content:center; }
+  .acct { margin-left:auto; }
+  .acct .acctlink { max-width:110px; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+  .acct button { padding:7px 10px; font-size:13px; }
+}
