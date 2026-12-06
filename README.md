@@ -1,6 +1,8 @@
 # Loopify Studio
 
 Make satisfying, music-synced videos in your browser: ring escapes, eliminations, thread clashes, plinko, string art and more.
+
+Live: https://loopifystudio.pages.dev
 Everything renders locally with Canvas + WebAudio + MediaRecorder; songs are never uploaded.
 
 ## Server (Cloudflare Pages)
