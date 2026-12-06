@@ -14,3 +14,5 @@ Everything renders locally with Canvas + WebAudio + MediaRecorder; songs are nev
 - `POST /api/payhip`: Payhip webhook; sets plans from "Loopify Studio Pro/Ultra" membership events
 
 Settings: `GOOGLE_CLIENT_ID`, `PAYHIP_API_KEY` (secret), `PAY_PRO`, `PAY_ULTRA`, and a D1 database bound as `DB` (tables are created automatically).
+
+Sign in: Google (client ID set as the GOOGLE_CLIENT_ID variable in Cloudflare).
