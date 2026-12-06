@@ -1,11 +1,10 @@
 "use strict";
 // Loopify Studio app: routing, generator pages built from each style's settings, plans + limits, playback + recording.
 const $ = id => document.getElementById(id);
-const CONFIG = {
-  googleClientId: "",                                  // stage 2: Google OAuth client ID
-  pay: { pro: { m: "", y: "" }, ultra: { m: "", y: "" } }, // stage 2: checkout links
-  courseUrl: "https://loopifycourse.pages.dev",
-};
+const CONFIG = { courseUrl: "https://loopifycourse.pages.dev" };
+// Filled from /api/config when the site runs on Cloudflare with the server; otherwise everything stays on the Free plan.
+const ACCT = { server: false, clientId: "", pay: { pro: "", ultra: "" }, me: null };
+const DEV = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
 const TIERS = { free: 0, pro: 1, ultra: 2 };
 const LIMITS = { free: { maxLen: 30, perDay: 3 }, pro: { maxLen: 180, perDay: Infinity }, ultra: { maxLen: 600, perDay: Infinity } };
 const PRICES = { pro: { m: 9.99, y: 79.99 }, ultra: { m: 19.99, y: 159.99 } };
@@ -13,7 +12,10 @@ const store = {
   get(k, d) { try { const v = localStorage.getItem("ls_" + k); return v == null ? d : JSON.parse(v); } catch (e) { return d; } },
   set(k, v) { try { localStorage.setItem("ls_" + k, JSON.stringify(v)); } catch (e) {} },
 };
-const plan = () => { const p = store.get("plan", "free"); return TIERS[p] != null ? p : "free"; };
+const plan = () => {
+  const p = ACCT.me ? ACCT.me.plan : DEV && !ACCT.server ? store.get("plan", "free") : "free";   // the plan comes from the server; a local override only works on localhost
+  return TIERS[p] != null ? p : "free";
+};
 const allowed = t => TIERS[plan()] >= TIERS[t || "free"];
 const tierName = t => t === "ultra" ? "Ultra" : "Pro";
 const nice = k => k.replace("_", " + ").replace(/^./, c => c.toUpperCase());
@@ -127,34 +129,69 @@ function modal(title, html, buttons = [["OK"]]) {
 function upsell(tier, why) {
   modal(`Unlock with ${tierName(tier)}`, `${why}<br><br>${tierName(tier)} is $${PRICES[tier].m}/month or $${PRICES[tier].y}/year.`, [["Not now"], ["See plans", () => location.hash = "#/pricing", true]]);
 }
-function quota() { const d = new Date().toISOString().slice(0, 10), q = store.get("quota", {}); return q.d === d ? q.n : 0; }
-function useQuota() { const d = new Date().toISOString().slice(0, 10); store.set("quota", { d, n: quota() + 1 }); }
+function quota() {
+  if (ACCT.me) return ACCT.me.used || 0;
+  const d = new Date().toISOString().slice(0, 10), q = store.get("quota", {}); return q.d === d ? q.n : 0;
+}
+function useQuota() { if (ACCT.server) return; const d = new Date().toISOString().slice(0, 10); store.set("quota", { d, n: quota() + 1 }); }
 function quotaLine() {
+  if (ACCT.server && !ACCT.me) return `Preview free · <a href="#" data-signin>Sign in with Google</a> to download (${LIMITS.free.perDay} free videos a day)`;
   const p = plan(); if (p !== "free") return `${tierName(p)} plan · unlimited videos`;
   const left = Math.max(0, LIMITS.free.perDay - quota());
   return `Free plan · ${left} of ${LIMITS.free.perDay} videos left today · <a href="#/pricing">Go unlimited</a>`;
 }
+function refreshQuota() { const q = $("quota"); if (!q) return; q.innerHTML = quotaLine(); q.querySelectorAll("[data-signin]").forEach(a => a.onclick = e => { e.preventDefault(); signIn(); }); }
 
-// ------------------------------------------------------------ account (Google sign-in is switched on in stage 2)
-function user() { return store.get("user", null); }
-function renderAcct() {
-  const p = plan(), u = user(), el = $("acct");
-  el.innerHTML = `<span class="planpill ${p}">${p.toUpperCase()}</span>` +
-    (u ? `<span class="hint">${esc(u.name || "Signed in")}</span><button id="signout">Sign out</button>` : `<button id="signin">Sign in with Google</button>`);
-  if ($("signin")) $("signin").onclick = signIn;
-  if ($("signout")) $("signout").onclick = () => { store.set("user", null); renderAcct(); };
+// ------------------------------------------------------------ account: Google sign-in, plan from the server
+const token = () => { const t = store.get("gtok", null); return t && t.exp * 1000 > Date.now() + 60e3 ? t.jwt : null; };
+async function api(path, opts = {}) {
+  const t = token(), headers = { ...(opts.body ? { "content-type": "application/json" } : {}), ...(t ? { authorization: "Bearer " + t } : {}) };
+  const r = await fetch("/api/" + path, { ...opts, headers });
+  let data = {}; try { data = await r.json(); } catch (e) {}
+  return { status: r.status, data };
 }
-function signIn() {
-  if (!CONFIG.googleClientId) { modal("Sign in with Google", "Google sign-in is being switched on in the next update. Until then everything works without an account, and your settings are saved in this browser."); return; }
-  const go = () => {
-    google.accounts.id.initialize({ client_id: CONFIG.googleClientId, callback: r => {
-      try { const p = JSON.parse(atob(r.credential.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))); store.set("user", { name: p.given_name || p.name, picture: p.picture, token: r.credential }); } catch (e) {}
-      renderAcct();
-    } });
-    google.accounts.id.prompt();
-  };
-  if (window.google && google.accounts) go();
-  else { const s = document.createElement("script"); s.src = "https://accounts.google.com/gsi/client"; s.onload = go; document.head.append(s); }
+async function loadMe() {
+  if (!ACCT.server || !token()) { ACCT.me = null; return; }
+  try { const r = await api("me"); ACCT.me = r.status === 200 ? r.data : null; if (r.status === 401) store.set("gtok", null); } catch (e) { ACCT.me = null; }
+}
+function afterAccountChange() {
+  renderAcct(); refreshQuota();
+  if (curKey && location.hash.startsWith("#/make/") && !playing) genPage(curKey);
+  else if (location.hash.startsWith("#/pricing")) pricingPage();
+}
+function renderAcct() {
+  const p = plan(), me = ACCT.me, el = $("acct");
+  el.innerHTML = `<span class="planpill ${p}">${p.toUpperCase()}</span>` +
+    (me ? `<span class="hint" title="${esc(me.email)}">${esc(me.name || me.email)}</span><button id="signout">Sign out</button>` : `<button id="signin">Sign in with Google</button>`);
+  if ($("signin")) $("signin").onclick = signIn;
+  if ($("signout")) $("signout").onclick = () => { store.set("gtok", null); ACCT.me = null; try { google.accounts.id.disableAutoSelect(); } catch (e) {} afterAccountChange(); };
+}
+let gisReady = null;
+function loadGis() {
+  return gisReady || (gisReady = new Promise((ok, bad) => {
+    const s = document.createElement("script"); s.src = "https://accounts.google.com/gsi/client"; s.async = true;
+    s.onload = () => {
+      google.accounts.id.initialize({ client_id: ACCT.clientId, auto_select: true, callback: async r => {
+        try {
+          const p = JSON.parse(atob(r.credential.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
+          store.set("gtok", { jwt: r.credential, exp: p.exp });
+        } catch (e) { return; }
+        document.querySelectorAll(".modal").forEach(m => m.remove());
+        await loadMe(); afterAccountChange();
+        if (!ACCT.me) modal("Sign-in problem", "Google signed you in, but our server couldn't confirm it. Please try again in a minute.");
+      } });
+      ok();
+    };
+    s.onerror = () => { gisReady = null; bad(new Error("gis")); };
+    document.head.append(s);
+  }));
+}
+async function signIn() {
+  if (!ACCT.server || !ACCT.clientId) { modal("Sign in with Google", "Sign-in isn't switched on for this copy of the site yet. You can still preview every generator and make free videos."); return; }
+  modal("Sign in", `Sign in with your Google account to make videos and keep your plan on any device.<br><br><div id="gbtn" style="min-height:44px">Loading…</div>
+    <div class="hint" style="margin-top:10px">When you buy Pro or Ultra, pay with the same email as this Google account.</div>`, [["Cancel"]]);
+  try { await loadGis(); const el = $("gbtn"); if (el) { el.textContent = ""; google.accounts.id.renderButton(el, { theme: "filled_black", size: "large", shape: "pill", text: "signin_with" }); } }
+  catch (e) { const el = $("gbtn"); if (el) el.textContent = "Couldn't load Google sign-in. Check your connection or ad blocker and try again."; }
 }
 
 // ------------------------------------------------------------ routing
@@ -281,7 +318,7 @@ function genPage(key) {
   $("stage").append(cv);
   wireSong(); wireControls();
   refreshWhen(); updateMarkInfo(); drawWave(); resetAndDraw();
-  $("quota").innerHTML = quotaLine();
+  refreshQuota();
   status(song ? `Song: “${songName}”. Hit Preview, then Make video.` : "Add a song and mark the beat drop, or preview it silent.");
 }
 function presetSection(key) {
@@ -420,7 +457,7 @@ function start(rec, onDone) {
       const blob = new Blob(chunks, { type }), url = URL.createObjectURL(blob), dl = $("dl");
       dl.href = url; dl.download = `loopify-${curKey}-${(songName || "silent").replace(/[^\w-]+/g, "_").slice(0, 40)}-${seed}.${ext}`; dl.click();
       if (plan() === "free") useQuota();
-      if ($("quota")) $("quota").innerHTML = quotaLine();
+      if ($("quota")) refreshQuota();
       status(`Done! Your video downloaded (${(blob.size / 1048576).toFixed(1)} MB, ${ext.toUpperCase()}).${ext === "webm" ? " WebM works on TikTok. If your phone won't play it, open it in CapCut." : ""}`);
       onDone && onDone();
     };
@@ -442,10 +479,21 @@ function start(rec, onDone) {
   };
   raf = requestAnimationFrame(loop);
 }
-function makeVideos() {
+async function makeVideos() {
   const st = STYLES[curKey];
-  if (!allowed(st.tier)) return upsell("pro", `${st.name} is a Pro generator. You can preview it free, but downloading needs Pro.`);
-  if (plan() === "free" && quota() >= LIMITS.free.perDay) return upsell("pro", `You've made your ${LIMITS.free.perDay} free videos today. Pro makes unlimited videos with no watermark.`);
+  ac().resume();   // keep the click's permission to play audio before any await
+  if (ACCT.server && !token()) { ACCT.me = null; renderAcct(); return modal("Sign in to download", `Previews are free for everyone. To download videos, sign in with Google. Free accounts get ${LIMITS.free.perDay} videos a day.`, [["Not now"], ["Sign in", signIn, true]]); }
+  if (!ACCT.server && !allowed(st.tier)) return upsell("pro", `${st.name} is a Pro generator. You can preview it free, but downloading needs Pro.`);
+  if (!ACCT.server && plan() === "free" && quota() >= LIMITS.free.perDay) return upsell("pro", `You've made your ${LIMITS.free.perDay} free videos today. Pro makes unlimited videos with no watermark.`);
+  if (ACCT.server) {   // the server has the final say on plan and daily count
+    $("rec").disabled = true; status("Checking your plan…");
+    let r; try { r = await api("use", { method: "POST", body: JSON.stringify({ style: curKey }) }); } catch (e) { r = { status: 0, data: {} }; }
+    $("rec").disabled = false;
+    if (r.status === 401) { store.set("gtok", null); ACCT.me = null; renderAcct(); refreshQuota(); return signIn(); }
+    if (r.data && r.data.plan && ACCT.me) { const changed = ACCT.me.plan !== r.data.plan; ACCT.me.plan = r.data.plan; ACCT.me.used = r.data.used || 0; renderAcct(); refreshQuota(); if (changed) { afterAccountChange(); return status(`Your plan is now ${r.data.plan.toUpperCase()}. Settings updated, hit Make video again.`); } }
+    if (r.status === 403) return r.data.error === "pro_style" ? upsell("pro", `${st.name} is a Pro generator.`) : upsell("pro", `You've made your ${LIMITS.free.perDay} free videos today. Pro makes unlimited videos with no watermark.`);
+    if (r.status !== 200) { status("Couldn't reach the server. Check your connection and try again."); return; }
+  }
   const c = buildCfg(curKey), n = c.variations || 1, base = c.seed;
   let i = 0;
   const run = () => { seedOverride = n > 1 ? base + i * 101 : null; start(true, () => { i++; seedOverride = null; if (i < n) { status(`Video ${i} of ${n} done. Starting the next one…`); setTimeout(run, 600); } }); };
@@ -502,13 +550,29 @@ function pricingPage() {
   $("ty").onclick = () => { yearly = true; store.set("yearly", true); pricingPage(); };
   document.querySelectorAll("[data-buy]").forEach(b => b.onclick = () => {
     const k = b.dataset.buy; if (k === "free") { location.hash = "#/"; return; }
-    const link = CONFIG.pay[k][yearly ? "y" : "m"];
-    if (link) window.open(link, "_blank", "noopener");
-    else modal(`${tierName(k)} is almost here`, "Paid plans open in the next update, together with Google sign-in. Everything on the Free plan works right now.");
+    const link = ACCT.pay[k];
+    if (!link) return modal(`${tierName(k)} is almost here`, "Paid plans open very soon. Everything on the Free plan works right now.");
+    if (!ACCT.me) return modal("Sign in first", `Sign in with Google first, then pay with the <b>same email</b>. That's how your ${tierName(k)} plan finds your account.`, [["Not now"], ["Sign in", signIn, true]]);
+    modal(`Get ${tierName(k)}`, `On the next page pick <b>${yearly ? "Yearly" : "Monthly"}</b> and pay with <b>${esc(ACCT.me.email)}</b> (the email you signed in with). Your plan switches on within a minute. Reload this page after paying.`,
+      [["Cancel"], ["Continue to checkout", () => window.open(link, "_blank", "noopener"), true]]);
   });
 }
 
 // ------------------------------------------------------------ boot
 $("courseLink").href = CONFIG.courseUrl;
 route();
+(async () => {
+  try {
+    const r = await fetch("/api/config", { cache: "no-store" });
+    if (r.ok && (r.headers.get("content-type") || "").includes("json")) {
+      const c = await r.json();
+      if (c.server) { ACCT.server = true; ACCT.clientId = c.googleClientId || ""; ACCT.pay = c.pay || ACCT.pay; }
+    }
+  } catch (e) {}
+  if (ACCT.server) {
+    await loadMe();
+    if (!ACCT.me && ACCT.clientId && store.get("gtok", null)) loadGis().then(() => google.accounts.id.prompt()).catch(() => {});   // quietly renew an expired sign-in
+    afterAccountChange();
+  }
+})();
 window.__studio = { loadSong, get S() { return S; }, step, advance, render, reset, STYLES, buildCfg, store, route };
