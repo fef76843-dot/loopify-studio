@@ -4,7 +4,7 @@ const $ = id => document.getElementById(id);
 const CONFIG = { courseUrl: "https://loopifycourse.pages.dev",
   support: `Questions or problems? Message <a href="https://www.tiktok.com/@satisfy.loopz" target="_blank" rel="noopener">@satisfy.loopz on TikTok</a>.` };
 // Filled from /api/config when the site runs on Cloudflare with the server; otherwise everything stays on the Free plan.
-const ACCT = { server: false, clientId: "", pay: { pro: "", ultra: "" }, me: null };
+const ACCT = { server: false, clientId: "", pay: { pro: "", ultra: "" }, me: null, tiktok: null };
 const DEV = /^(localhost|127\.0\.0\.1)$/.test(location.hostname);
 const TIERS = { free: 0, pro: 1, ultra: 2 };
 const LIMITS = { free: { maxLen: 30, perDay: 3 }, pro: { maxLen: 180, perDay: Infinity }, ultra: { maxLen: 600, perDay: Infinity } };
@@ -181,7 +181,7 @@ function loadGis() {
           const p = JSON.parse(atob(r.credential.split(".")[1].replace(/-/g, "+").replace(/_/g, "/")));
           store.set("gtok", { jwt: r.credential, exp: p.exp });
         } catch (e) { return; }
-        document.querySelectorAll(".modal").forEach(m => m.remove());
+        document.querySelectorAll(".modal:not(.ttmodal)").forEach(m => m.remove());   // keep a video that is waiting to be posted
         await loadMe(); afterAccountChange();
         if (!ACCT.me) modal("Sign-in problem", "Google signed you in, but our server couldn't confirm it. Please try again in a minute.");
       } });
@@ -203,7 +203,7 @@ async function signIn() {
 const view = $("view");
 function route() {
   stopAll(false); stopListen();
-  const h = location.hash.replace(/^#\/?/, ""), [page, arg] = h.split("/");
+  const h = location.hash ? location.hash.replace(/^#\/?/, "") : location.pathname.replace(/^\/|\/$/g, ""), [page, arg] = h.split("/");
   document.querySelectorAll("[data-nav]").forEach(a => a.classList.toggle("on", a.dataset.nav === (["pricing", "faq", "account"].includes(page) ? page : "home")));
   if (page === "make" && STYLES[arg]) genPage(arg);
   else if (page === "pricing") pricingPage();
@@ -312,7 +312,7 @@ function genPage(key) {
       </div></details>
     </fieldset></aside>
     <main class="stagewrap"><div class="stage" id="stage"></div>
-      <div class="controls"><button id="play" class="primary">▶ Preview</button><button id="stop" disabled>■ Stop</button><button id="rec" class="primary">● Make video</button><button id="random">🎲 Surprise me</button></div>
+      <div class="controls"><button id="play" class="primary">▶ Preview</button><button id="stop" disabled>■ Stop</button><button id="rec" class="primary">● Make video</button>${ttShown() ? `<button id="tt">♪ Post to TikTok</button>` : ""}<button id="random">🎲 Surprise me</button></div>
       <div class="bar"><i id="prog"></i></div><div class="status" id="status"></div><div class="quota" id="quota"></div>
     </main></div>`;
   const panel = $("panel");
@@ -437,11 +437,11 @@ function playHit(a, when, ev, bus) {
 }
 
 // ------------------------------------------------------------ playback + recording
-let playing = false, src = null, mr = null, chunks = [], raf = 0, seedOverride = null;
+let playing = false, src = null, mr = null, raf = 0, seedOverride = null;
 function resetAndDraw() { if (playing || !curKey) return; cfg = buildCfg(curKey); reset(); render(); if ($("prog")) $("prog").style.width = "0"; drawWave(); }
 function setBusy(b) {
   if ($("panel")) $("panel").disabled = b;
-  ["play", "rec", "random"].forEach(id => $(id) && ($(id).disabled = b)); if ($("stop")) $("stop").disabled = !b;
+  ["play", "rec", "tt", "random"].forEach(id => $(id) && ($(id).disabled = b)); if ($("stop")) $("stop").disabled = !b;
 }
 function stopAll(finished) {
   playing = false; cancelAnimationFrame(raf);
@@ -453,9 +453,9 @@ function pickMime() {
   const opts = ["video/mp4;codecs=avc1.640028,mp4a.40.2", "video/mp4;codecs=avc1.42E01E,mp4a.40.2", "video/mp4", "video/webm;codecs=vp9,opus", "video/webm;codecs=vp8,opus", "video/webm"];
   return opts.find(m => window.MediaRecorder && MediaRecorder.isTypeSupported(m)) || "";
 }
-function start(rec, onDone) {
+function start(rec, onDone, onBlob) {   // onBlob: hand the finished video over (TikTok posting) instead of downloading it
   stopListen(); stopAll(false);
-  cfg = buildCfg(curKey); if (seedOverride != null) cfg.seed = seedOverride; reset(); render();
+  cfg = buildCfg(curKey); if (seedOverride != null) cfg.seed = seedOverride; if (onBlob) cfg.watermark = ""; reset(); render();
   const a = ac(); a.resume();
   const master = a.createGain(); master.connect(a.destination);
   const filt = a.createBiquadFilter(); filt.type = "lowpass"; filt.frequency.value = cfg.muffle ? 22000 : S.cut; filt.Q.value = 0.9;
@@ -470,13 +470,15 @@ function start(rec, onDone) {
     if (!window.MediaRecorder || !cv.captureStream) { status("This browser can't record video. Try Chrome or Edge on a computer."); return; }
     const tracks = [...cv.captureStream(cfg.fps).getVideoTracks()];
     if (song || cfg.sfxOn) { const dest = a.createMediaStreamDestination(); master.connect(dest); tracks.push(...dest.stream.getAudioTracks()); }
-    const mime = pickMime(); chunks = [];
+    const mime = pickMime(), chunks = [];   // own list per recording, so a cancelled one can't leak into the next
     mr = new MediaRecorder(new MediaStream(tracks), { mimeType: mime || undefined, videoBitsPerSecond: cfg.bitrate * 1e6, audioBitsPerSecond: 192000 });
     mr.ondataavailable = e => e.data.size && chunks.push(e.data);
     const seed = cfg.seed;
     mr.onstop = () => {
       const type = mr.mimeType || mime || "video/webm", ext = type.includes("mp4") ? "mp4" : "webm";
-      const blob = new Blob(chunks, { type }), url = URL.createObjectURL(blob), dl = $("dl");
+      const blob = new Blob(chunks, { type });
+      if (onBlob) { if (plan() === "free") useQuota(); if ($("quota")) refreshQuota(); status("Your video is ready to post."); return onBlob(blob, type); }
+      const url = URL.createObjectURL(blob), dl = $("dl");
       dl.href = url; dl.download = `loopify-${curKey}-${(songName || "silent").replace(/[^\w-]+/g, "_").slice(0, 40)}-${seed}.${ext}`; dl.click();
       if (plan() === "free") useQuota();
       if ($("quota")) refreshQuota();
@@ -504,21 +506,26 @@ function start(rec, onDone) {
   };
   raf = requestAnimationFrame(loop);
 }
-async function makeVideos() {
+// May this user record now? Shows the right message (sign in, upgrade, limit) and returns false if not.
+async function mayRecord() {
   const st = STYLES[curKey];
   ac().resume();   // keep the click's permission to play audio before any await
-  if (ACCT.server && !token()) { ACCT.me = null; renderAcct(); return modal("Sign in to download", `Previews are free for everyone. To download videos, sign in with Google. Free accounts get ${LIMITS.free.perDay} videos a day.`, [["Not now"], ["Sign in", signIn, true]]); }
-  if (!ACCT.server && !allowed(st.tier)) return upsell("pro", `${st.name} is a Pro generator. You can preview it free, but downloading needs Pro.`);
-  if (!ACCT.server && plan() === "free" && quota() >= LIMITS.free.perDay) return upsell("pro", `You've made your ${LIMITS.free.perDay} free videos today. Pro makes unlimited videos with no watermark.`);
+  if (ACCT.server && !token()) { ACCT.me = null; renderAcct(); return void modal("Sign in to download", `Previews are free for everyone. To download videos, sign in with Google. Free accounts get ${LIMITS.free.perDay} videos a day.`, [["Not now"], ["Sign in", signIn, true]]); }
+  if (!ACCT.server && !allowed(st.tier)) return void upsell("pro", `${st.name} is a Pro generator. You can preview it free, but downloading needs Pro.`);
+  if (!ACCT.server && plan() === "free" && quota() >= LIMITS.free.perDay) return void upsell("pro", `You've made your ${LIMITS.free.perDay} free videos today. Pro makes unlimited videos with no watermark.`);
   if (ACCT.server) {   // the server has the final say on plan and daily count
     $("rec").disabled = true; status("Checking your plan…");
     let r; try { r = await api("use", { method: "POST", body: JSON.stringify({ style: curKey }) }); } catch (e) { r = { status: 0, data: {} }; }
     $("rec").disabled = false;
-    if (r.status === 401) { store.set("gtok", null); ACCT.me = null; renderAcct(); refreshQuota(); return signIn(); }
-    if (r.data && r.data.plan && ACCT.me) { const changed = ACCT.me.plan !== r.data.plan; ACCT.me.plan = r.data.plan; ACCT.me.used = r.data.used || 0; renderAcct(); refreshQuota(); if (changed) { afterAccountChange(); return status(`Your plan is now ${r.data.plan.toUpperCase()}. Settings updated, hit Make video again.`); } }
-    if (r.status === 403) return r.data.error === "pro_style" ? upsell("pro", `${st.name} is a Pro generator.`) : upsell("pro", `You've made your ${LIMITS.free.perDay} free videos today. Pro makes unlimited videos with no watermark.`);
-    if (r.status !== 200) { status("Couldn't reach the server. Check your connection and try again."); return; }
+    if (r.status === 401) { store.set("gtok", null); ACCT.me = null; renderAcct(); refreshQuota(); return void signIn(); }
+    if (r.data && r.data.plan && ACCT.me) { const changed = ACCT.me.plan !== r.data.plan; ACCT.me.plan = r.data.plan; ACCT.me.used = r.data.used || 0; renderAcct(); refreshQuota(); if (changed) { afterAccountChange(); return void status(`Your plan is now ${r.data.plan.toUpperCase()}. Settings updated, hit Make video again.`); } }
+    if (r.status === 403) return void (r.data.error === "pro_style" ? upsell("pro", `${st.name} is a Pro generator.`) : upsell("pro", `You've made your ${LIMITS.free.perDay} free videos today. Pro makes unlimited videos with no watermark.`));
+    if (r.status !== 200) { status("Couldn't reach the server. Check your connection and try again."); return false; }
   }
+  return true;
+}
+async function makeVideos() {
+  if (!(await mayRecord())) return;
   const c = buildCfg(curKey), n = c.variations || 1, base = c.seed;
   let i = 0;
   const run = () => { seedOverride = n > 1 ? base + i * 101 : null; start(true, () => { i++; seedOverride = null; if (i < n) { status(`Video ${i} of ${n} done. Starting the next one…`); setTimeout(run, 600); } }); };
@@ -543,6 +550,7 @@ function surprise() {
 function wireControls() {
   $("play").onclick = () => start(false);
   $("rec").onclick = makeVideos;
+  if ($("tt")) $("tt").onclick = ttStart;
   $("stop").onclick = () => { stopAll(false); resetAndDraw(); status("Stopped."); };
   $("random").onclick = surprise;
 }
@@ -604,7 +612,8 @@ function accountPage() {
       `<p>Payments are handled by <b>Payhip</b>, our checkout partner. We never see your card.</p>
       <ol><li>Open the receipt email Payhip sent to <b>${esc(me.email)}</b> when you subscribed.</li><li>Click the link to manage your membership and choose <b>Cancel</b>.</li><li>Your plan goes back to Free as soon as Payhip tells us. You won't be charged again.</li></ol>
       <p class="hint">Can't find the email? ${CONFIG.support}</p>`);
-    html += card("Delete my data", `<p>This removes your plan record and video counts from our server. Your videos are already on your device and stay there.</p>
+    if (ttShown()) html += card("TikTok", `<div id="ttCard"><p class="hint">Checking…</p></div>`);
+    html += card("Delete my data", `<p>This removes your plan record, video counts and any TikTok connection from our server. Your videos are already on your device and stay there.</p>
       ${p === "free" ? "" : `<p class="hint">Cancel your ${tierName(p)} plan first (see above).</p>`}
       <div class="btnrow"><button id="accDel" ${p === "free" ? "" : "disabled"}>Delete my data</button></div>`);
   }
@@ -612,6 +621,7 @@ function accountPage() {
   view.innerHTML = html;
   if ($("accSignin")) $("accSignin").onclick = signIn;
   if ($("accOut")) $("accOut").onclick = () => $("signout") && $("signout").click();
+  if (ACCT.me && ttShown()) ttAccountCard();
   if ($("accDel")) $("accDel").onclick = () => modal("Delete your data?", "This permanently deletes your plan record and video counts from Loopify Studio. It can't be undone. You can sign in again later as a new Free user.",
     [["Cancel"], ["Delete", async () => {
       const r = await api("me", { method: "DELETE" }).catch(() => ({ status: 0 }));
@@ -622,12 +632,12 @@ function accountPage() {
 }
 
 // ------------------------------------------------------------ FAQ, terms, privacy
-const UPDATED = "5 December 2026";
+const UPDATED = "9 December 2026";
 const INFO = {
   faq: { title: "FAQ", html: () => {
     const qa = [
       ["How does it work?", "Pick a generator, add a song, mark the beat drop (or let us find it), tweak the settings and hit <b>Make video</b>. Everything is made right in your browser and the video downloads to your device."],
-      ["Is my music uploaded anywhere?", "No. Your song never leaves your device. We only see your Google email (to know your plan) and how many videos you made today."],
+      ["Is my music uploaded anywhere?", "No. Your song never leaves your device, unless you choose <b>Post to TikTok</b>, which sends the finished video to TikTok. We only see your Google email (to know your plan) and how many videos you made today."],
       ["Why do I need to sign in?", "Previews are free for everyone. Signing in with Google lets us count your free videos and unlock Pro or Ultra if you buy them. There's no password to make: Google handles that."],
       ["How do I change or reset my password?", "There isn't a Loopify password. You sign in with Google, so change your password in your <a href=\"https://myaccount.google.com/security\" target=\"_blank\" rel=\"noopener\">Google account</a>."],
       ["What do I get for free?", `${LIMITS.free.perDay} videos a day, the 5 basic generators, 720p, videos up to 30 seconds, and a small “Made with Loopify Studio” watermark.`],
@@ -649,14 +659,15 @@ const INFO = {
     <h3>2. Your account</h3><p>You sign in with Google. Keep your Google account secure; you're responsible for what happens under it. You must be old enough to use Google services in your country, and if you're under 18, a parent or guardian must agree to these terms and handle any payment.</p>
     <h3>3. Plans and payments</h3><p>The Free plan has daily limits and a watermark. Pro and Ultra are subscriptions sold through Payhip at the prices shown on the pricing page, billed monthly or yearly until you cancel. Payhip's own terms also apply to the payment.</p>
     <h3>4. Cancelling and refunds</h3><p>You can cancel any time from the link in your Payhip receipt email. Cancelling stops future payments, and your plan returns to Free. All payments are final and we don't give refunds, including for partly used months or years. Nothing here limits rights you have under your local consumer law.</p>
-    <h3>5. Your videos and your music</h3><p>The videos you make are yours. You're responsible for the songs and pictures you add: only use music and images you have the right to use, and follow the rules of the platforms you post to. We don't upload or store your songs.</p>
+    <h3>5. Your videos and your music</h3><p>The videos you make are yours. You're responsible for the songs and pictures you add: only use music and images you have the right to use, and follow the rules of the platforms you post to. We don't store your songs or videos. If you connect TikTok, you decide what gets posted: nothing is sent until you press the button, and TikTok's own terms apply to the post.</p>
     <h3>6. Fair use</h3><p>Don't try to break, overload, or get around the limits or watermark of the site, resell access, or use it for anything illegal. We may suspend accounts that do.</p>
     <h3>7. No guarantees</h3><p>We work hard to keep the site running, but it's provided “as is”. We can't promise it will always be available or that every video will go viral. To the extent the law allows, we aren't liable for indirect losses, and our total liability is limited to what you paid us in the last 12 months.</p>
     <h3>8. Changes</h3><p>We may update the site, the plans or these terms. If a change matters, we'll show it on the site before it applies. Price changes never affect a period you've already paid for.</p>
     <h3>9. Contact</h3><p>${CONFIG.support}</p>` },
   privacy: { title: "Privacy policy", html: () => `<p class="hint">Last updated ${UPDATED}</p>
-    <h3>What we collect</h3><ul><li><b>From Google sign-in:</b> your email address and first name. We don't get your Google password or contacts.</li><li><b>Usage:</b> how many videos you made each day and which plan you're on.</li><li><b>From Payhip:</b> when you buy or cancel, Payhip tells us the email and the plan.</li></ul>
-    <h3>What we don't collect</h3><p>Your songs, pictures and videos stay on your device. They're processed in your browser and never uploaded to us.</p>
+    <h3>What we collect</h3><ul><li><b>From Google sign-in:</b> your email address and first name. We don't get your Google password or contacts.</li><li><b>Usage:</b> how many videos you made each day and which plan you're on.</li><li><b>From Payhip:</b> when you buy or cancel, Payhip tells us the email and the plan.</li><li><b>From TikTok, only if you connect it:</b> a key that lets us post for you (stored encrypted), your TikTok account ID, and your TikTok name, username and picture, which we show on the post screen and don't store.</li></ul>
+    <h3>What we don't collect</h3><p>Your songs, pictures and videos stay on your device. They're processed in your browser and never uploaded to us. The one exception is when you press <b>Post to TikTok</b>: that video, with its sound, passes through our server on its way to TikTok. We don't keep a copy.</p>
+    <h3>TikTok</h3><p>We use your TikTok connection only to show which account you're posting as, and to send the videos you choose with the caption and settings you pick. We keep each upload's ID for about a day to check if it worked. Disconnect any time on your <a href="#/account">account page</a>, which deletes the key, or in the TikTok app's settings. TikTok's own <a href="https://www.tiktok.com/legal/privacy-policy" target="_blank" rel="noopener">privacy policy</a> covers what happens there.</p>
     <h3>Why</h3><p>Only to run your account: to know your plan, apply the free daily limit and unlock what you paid for. We don't sell your data or use it for ads.</p>
     <h3>Where it's kept</h3><p>On Cloudflare's servers (our host). Payments are handled by Payhip under their privacy policy. Sign-in is handled by Google under theirs.</p>
     <h3>Cookies and storage</h3><p>We don't use tracking or ad cookies. Your browser keeps your settings and sign-in on your device (local storage). Google sign-in may set its own cookies.</p>
@@ -678,7 +689,7 @@ route();
     const r = await fetch("/api/config", { cache: "no-store" });
     if (r.ok && (r.headers.get("content-type") || "").includes("json")) {
       const c = await r.json();
-      if (c.server) { ACCT.server = true; ACCT.clientId = c.googleClientId || ""; ACCT.pay = c.pay || ACCT.pay; }
+      if (c.server) { ACCT.server = true; ACCT.clientId = c.googleClientId || ""; ACCT.pay = c.pay || ACCT.pay; ACCT.tiktok = c.tiktok || null; }
     }
   } catch (e) {}
   if (ACCT.server) {
